@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { config } from '../config.js';
-import { query, transaction } from '../db.js';
+import { pool, query, transaction } from '../db.js';
 import { allow } from '../auth.js';
 import { badRequest, forbidden, notFound } from '../errors.js';
 
@@ -35,7 +35,7 @@ rentalsRouter.get('/', async (req, res) => {
   const clientId = isStaff(req.user) ? null : req.user.id;
   const { rows } = await query(
     `SELECT t.id, t.status_code, t.status_title, t.date_from, t.date_to, t.days, t.items_count, t.total,
-            t.is_overdue, t.created_at, c.full_name AS client_name, m.full_name AS manager_name,
+            t.is_overdue, t.overdue_days, t.overdue_fee, t.amount_due, t.created_at, c.full_name AS client_name, m.full_name AS manager_name,
             (SELECT e.photo FROM rental_items ri JOIN equipment e ON e.id = ri.equipment_id
               WHERE ri.rental_id = t.id ORDER BY e.daily_price DESC LIMIT 1) AS photo,
             (SELECT string_agg(e.name, ', ' ORDER BY e.name) FROM rental_items ri
@@ -62,8 +62,10 @@ async function loadRentalFull(id, user) {
   const rental = await loadRental({ query }, id, user);
   const [items, events] = await Promise.all([
     query(
-      `SELECT ri.equipment_id, ri.price_per_day, e.name, e.inventory_no, e.photo, e.condition, e.deposit
+      `SELECT ri.equipment_id, ri.price_per_day, ri.deposit, e.name, e.inventory_no, e.photo, e.condition,
+              x.condition AS return_condition, x.deduction, x.reason AS deduction_reason
          FROM rental_items ri JOIN equipment e ON e.id = ri.equipment_id
+         LEFT JOIN rental_item_returns x ON x.rental_id = ri.rental_id AND x.equipment_id = ri.equipment_id
         WHERE ri.rental_id = $1 ORDER BY e.name`,
       [rental.id],
     ),
@@ -90,14 +92,25 @@ function validateRentalInput({ date_from: from, date_to: to, equipment_ids: ids 
   return [...new Set(ids.map(Number))];
 }
 
+// неисправную, обслуживаемую, архивную и уже занятую на эти даты технику в заявку не берём
 async function insertItems(db, rentalId, ids) {
-  const { rows } = await db.query(
-    `INSERT INTO rental_items (rental_id, equipment_id, price_per_day)
-     SELECT $1, e.id, e.daily_price FROM equipment e WHERE e.id = ANY ($2::bigint[]) AND e.is_active
-     RETURNING equipment_id`,
+  const { rows: found } = await db.query(
+    `SELECT id, inventory_no, name, condition, is_active FROM equipment WHERE id = ANY ($1::bigint[])`,
+    [ids],
+  );
+  if (found.length !== ids.length) throw badRequest('Выбрана несуществующая техника');
+  const bad = found.filter((e) => !e.is_active || e.condition !== 'ok');
+  if (bad.length) {
+    const why = (e) => (!e.is_active ? 'в архиве' : e.condition === 'broken' ? 'сломана' : 'на обслуживании');
+    throw badRequest(`Техника недоступна: ${bad.map((e) => `${e.inventory_no} ${e.name} (${why(e)})`).join(', ')}`);
+  }
+  await db.query(
+    `INSERT INTO rental_items (rental_id, equipment_id, price_per_day, deposit)
+     SELECT $1, e.id, e.daily_price, e.deposit FROM equipment e WHERE e.id = ANY ($2::bigint[])`,
     [rentalId, ids],
   );
-  if (rows.length !== ids.length) throw badRequest('Выбрана неактивная или несуществующая техника');
+  const { rows: busy } = await db.query('SELECT inventory_no, name FROM busy_equipment($1)', [rentalId]);
+  if (busy.length) throw badRequest(`Техника занята на эти даты: ${busy.map((b) => `${b.inventory_no} ${b.name}`).join(', ')}`);
 }
 
 rentalsRouter.post('/', allow('client'), async (req, res) => {
@@ -136,25 +149,57 @@ rentalsRouter.patch('/:id', allow('client', 'manager', 'admin'), async (req, res
 });
 
 const CONDITIONS = ['ok', 'service', 'broken'];
+const REASONS = ['damage', 'incomplete', 'dirty'];
 
-// сам переход проверяет функция в базе; при возврате ещё сохраняем состояние каждой единицы
-rentalsRouter.post('/:id/status', async (req, res) => {
-  const { to, conditions = {} } = req.body ?? {};
-  if (typeof to !== 'string') throw badRequest('Не указано новое состояние');
-  await transaction(async (db) => {
-    await db.query('SELECT change_rental_status($1, $2, $3)', [req.params.id, to, req.user.id]);
-    if (to === 'returned') {
-      for (const [equipmentId, condition] of Object.entries(conditions)) {
-        if (!CONDITIONS.includes(condition)) throw badRequest('Недопустимое состояние техники');
-        await db.query(
-          `UPDATE equipment SET condition = $2
-            WHERE id = $1 AND id IN (SELECT equipment_id FROM rental_items WHERE rental_id = $3)`,
-          [equipmentId, condition, req.params.id],
-        );
-      }
-    }
+// форма данных возврата проверяется здесь, полнота и правила удержаний – функцией БД
+function parseReturns(returns) {
+  if (!Array.isArray(returns) || !returns.length) throw badRequest('Укажите состояние каждой единицы техники');
+  return returns.map((r) => {
+    if (typeof r !== 'object' || r === null || !Number.isSafeInteger(r.equipment_id)) throw badRequest('Неверный формат данных возврата');
+    if (!CONDITIONS.includes(r.condition)) throw badRequest('Укажите состояние техники: исправна, на обслуживании или сломана');
+    const deduction = r.deduction ?? 0;
+    if (typeof deduction !== 'number' || !Number.isFinite(deduction)) throw badRequest('Удержание указывается числом');
+    if (deduction < 0) throw badRequest('Удержание не может быть отрицательным');
+    if (r.reason != null && !REASONS.includes(r.reason)) throw badRequest('Недопустимая причина удержания');
+    return { equipment_id: r.equipment_id, condition: r.condition, deduction: String(deduction), reason: r.reason ?? null };
   });
+}
+
+// удержания и дата возврата – только для сотрудников; дату возврата задаёт время сервера
+function returnArgs(user, rentalId, body) {
+  const { to, returns, returned_at: returnedAt } = body ?? {};
+  if (typeof to !== 'string') throw badRequest('Не указано новое состояние');
+  if (!isStaff(user) && (returns !== undefined || returnedAt !== undefined)) {
+    throw forbidden('Состояние техники, удержания и дату возврата указывает менеджер');
+  }
+  if (returnedAt !== undefined) throw badRequest('Дата возврата фиксируется автоматически по времени сервера');
+  return [rentalId, to, user.id, to === 'returned' ? JSON.stringify(parseReturns(returns)) : null];
+}
+
+// сам переход и расчёт выполняет функция в базе
+rentalsRouter.post('/:id/status', async (req, res) => {
+  const args = returnArgs(req.user, req.params.id, req.body);
+  await transaction((db) => db.query('SELECT change_rental_status($1, $2, $3, now(), $4)', args));
   res.json(await loadRentalFull(req.params.id, req.user));
+});
+
+// предварительный расчёт приёма: та же функция БД в транзакции, которая откатывается
+rentalsRouter.post('/:id/return-preview', allow('manager', 'admin'), async (req, res) => {
+  const args = returnArgs(req.user, req.params.id, { ...req.body, to: 'returned' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT change_rental_status($1, $2, $3, now(), $4)', args);
+    const { rows } = await client.query(
+      `SELECT total, overdue_days, overdue_fee, deposit_total, deductions_total, deposit_refund, extra_charge, amount_due
+         FROM v_rental_totals WHERE id = $1`,
+      [req.params.id],
+    );
+    res.json(rows[0]);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
 });
 
 rentalsRouter.post('/:id/comments', async (req, res) => {
