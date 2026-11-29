@@ -2,11 +2,12 @@ import { after, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import {
-  SEED_PASSWORD, createRental, db, equipmentId, freshIp, login, rentalStatus, request, reset,
+  API, SEED_PASSWORD, changeStatusAt, createRental, day, db, equipmentId, issuedRental, login, rentalStatus,
+  request, reset, shutdown, userId,
 } from './helpers.js';
 
 beforeEach(reset);
-after(() => db.end());
+after(shutdown);
 
 describe('Аутентификация и учётные записи', () => {
   test('ТК-01 ФТ-02: вход с верными данными возвращает токен и роль', async () => {
@@ -48,11 +49,11 @@ describe('Аутентификация и учётные записи', () => {
     assert.ok(!hashes.some((h) => h.includes(SEED_PASSWORD)));
   });
 
-  test('ТК-06 ЗИ-05: 31-я попытка входа с одного адреса за 5 минут отклоняется кодом 429', async () => {
-    const ip = freshIp();
+  test('ТК-06 ЗИ-05: 31-я попытка входа за 5 минут отклоняется кодом 429 при любом X-Forwarded-For', async () => {
     let last;
     for (let i = 0; i < 31; i++) {
-      last = await request('POST', '/auth/login', { ip, body: { email: 'client1@mail.local', password: 'wrong-password' } });
+      const headers = { 'X-Forwarded-For': `10.0.${i}.${i + 1}` };
+      last = await request('POST', '/auth/login', { headers, body: { email: 'client1@mail.local', password: 'wrong-password' } });
       if (i === 29) assert.equal(last.status, 401, '30-я попытка ещё обрабатывается');
     }
     assert.equal(last.status, 429);
@@ -71,7 +72,7 @@ describe('Аутентификация и учётные записи', () => {
 
 describe('Аренда: создание и доступ', () => {
   test('ТК-08 ФТ-07: клиент создаёт заявку; цена копируется в позицию, событие записано в БД', async () => {
-    const r = await createRental('client', ['ЭИ-001', 'УТ-002'], '2026-12-01', '2026-12-03');
+    const r = await createRental('client', ['ЭИ-001', 'УТ-002'], day(1), day(3));
     assert.equal(r.status, 201);
     assert.equal(r.data.status_code, 'new');
     assert.equal(r.data.total, (650 + 600) * 3);
@@ -82,11 +83,11 @@ describe('Аренда: создание и доступ', () => {
   });
 
   test('ТК-09 ФТ-07: классы дат — окончание раньше начала (негативный), один день (граница)', async () => {
-    assert.equal((await createRental('client', ['ЭИ-001'], '2026-12-05', '2026-12-04')).status, 400);
-    const oneDay = await createRental('client', ['ЭИ-001'], '2026-12-05', '2026-12-05');
+    assert.equal((await createRental('client', ['ЭИ-001'], day(5), day(4))).status, 400);
+    const oneDay = await createRental('client', ['ЭИ-001'], day(5), day(5));
     assert.equal(oneDay.status, 201);
     assert.equal(oneDay.data.days, 1);
-    const empty = await request('POST', '/rentals', { token: await login('client'), body: { date_from: '2026-12-05', date_to: '2026-12-06', equipment_ids: [] } });
+    const empty = await request('POST', '/rentals', { token: await login('client'), body: { date_from: day(5), date_to: day(6), equipment_ids: [] } });
     assert.equal(empty.status, 400);
     const past = await createRental('client', ['ЭИ-001'], '2020-01-01', '2020-01-02');
     assert.equal(past.status, 400);
@@ -97,7 +98,7 @@ describe('Аренда: создание и доступ', () => {
     const admin = await login('admin');
     const id = await equipmentId('ЛВ-003');
     await request('PATCH', `/equipment/${id}`, { token: admin, body: { is_active: false } });
-    assert.equal((await createRental('client', ['ЛВ-003'], '2026-12-01', '2026-12-02')).status, 400);
+    assert.equal((await createRental('client', ['ЛВ-003'], day(1), day(2))).status, 400);
     const catalog = await request('GET', '/equipment', { token: await login('client') });
     assert.ok(!catalog.data.some((e) => e.id === id), 'клиент не видит архивную технику');
   });
@@ -113,9 +114,9 @@ describe('Аренда: создание и доступ', () => {
   });
 
   test('ТК-12 ФТ-08: изменение заявки возможно только в состоянии «Новая»', async () => {
-    const r = await createRental('client', ['ЭИ-003'], '2026-12-10', '2026-12-11');
+    const r = await createRental('client', ['ЭИ-003'], day(10), day(11));
     const client = await login('client');
-    const body = { date_from: '2026-12-12', date_to: '2026-12-14', equipment_ids: [await equipmentId('ЭИ-003')] };
+    const body = { date_from: day(12), date_to: day(14), equipment_ids: [await equipmentId('ЭИ-003')] };
     assert.equal((await request('PATCH', `/rentals/${r.data.id}`, { token: client, body })).status, 200);
     await request('POST', `/rentals/${r.data.id}/status`, { token: await login('manager'), body: { to: 'confirmed' } });
     assert.equal((await request('PATCH', `/rentals/${r.data.id}`, { token: client, body })).status, 400);
@@ -124,7 +125,7 @@ describe('Аренда: создание и доступ', () => {
 
 describe('Жизненный цикл аренды (диаграмма состояний)', () => {
   test('ТК-13 ФТ-11: подтверждение свободной техники назначает менеджера ответственным', async () => {
-    const r = await createRental('client', ['СО-002'], '2026-12-01', '2026-12-02');
+    const r = await createRental('client', ['СО-002'], day(1), day(2));
     const res = await request('POST', `/rentals/${r.data.id}/status`, { token: await login('manager'), body: { to: 'confirmed' } });
     assert.equal(res.status, 200);
     assert.equal(res.data.status_code, 'confirmed');
@@ -135,9 +136,9 @@ describe('Жизненный цикл аренды (диаграмма сост�
 
   test('ТК-14 ФТ-11, НТ-07: пересечение периодов отклоняется; соседний период (граница) разрешён', async () => {
     const manager = await login('manager');
-    const a = await createRental('client', ['СО-002'], '2026-12-01', '2026-12-05');
-    const overlap = await createRental('client2', ['СО-002'], '2026-12-05', '2026-12-07');
-    const adjacent = await createRental('client2', ['СО-002'], '2026-12-06', '2026-12-08');
+    const a = await createRental('client', ['СО-002'], day(1), day(5));
+    const overlap = await createRental('client2', ['СО-002'], day(5), day(7));
+    const adjacent = await createRental('client2', ['СО-002'], day(6), day(8));
     await request('POST', `/rentals/${a.data.id}/status`, { token: manager, body: { to: 'confirmed' } });
     const bad = await request('POST', `/rentals/${overlap.data.id}/status`, { token: manager, body: { to: 'confirmed' } });
     assert.equal(bad.status, 400);
@@ -148,7 +149,7 @@ describe('Жизненный цикл аренды (диаграмма сост�
 
   test('ТК-15 ФТ-16: запрещённые переходы отклоняются (пропуск шага, возврат назад, из конечного состояния)', async () => {
     const manager = await login('manager');
-    const r = await createRental('client', ['ЭИ-005'], '2026-12-01', '2026-12-02');
+    const r = await createRental('client', ['ЭИ-005'], day(1), day(2));
     assert.equal((await request('POST', `/rentals/${r.data.id}/status`, { token: manager, body: { to: 'issued' } })).status, 400);
     assert.equal((await request('POST', `/rentals/${r.data.id}/status`, { token: manager, body: { to: 'closed' } })).status, 400);
     const closed = (await db.query(`SELECT id FROM rentals WHERE status_id = 5 LIMIT 1`)).rows[0].id;
@@ -158,7 +159,7 @@ describe('Жизненный цикл аренды (диаграмма сост�
   });
 
   test('ТК-16 ФТ-16, ЗИ-01: клиенту переходы менеджера запрещены (403), прямой запрос к API не помогает', async () => {
-    const r = await createRental('client', ['ЭИ-005'], '2026-12-01', '2026-12-02');
+    const r = await createRental('client', ['ЭИ-005'], day(1), day(2));
     const client = await login('client');
     assert.equal((await request('POST', `/rentals/${r.data.id}/status`, { token: client, body: { to: 'confirmed' } })).status, 403);
     assert.equal(await rentalStatus(r.data.id), 'new');
@@ -166,7 +167,7 @@ describe('Жизненный цикл аренды (диаграмма сост�
 
   test('ТК-17 ФТ-15: клиент отменяет свою новую заявку; отмена выданной запрещена', async () => {
     const client = await login('client');
-    const r = await createRental('client', ['ЭИ-005'], '2026-12-01', '2026-12-02');
+    const r = await createRental('client', ['ЭИ-005'], day(1), day(2));
     assert.equal((await request('POST', `/rentals/${r.data.id}/status`, { token: client, body: { to: 'cancelled' } })).status, 200);
     const issued = (await db.query(`SELECT r.id FROM rentals r JOIN users u ON u.id = r.client_id WHERE r.status_id = 3 AND u.email = 'client1@mail.local' LIMIT 1`)).rows[0].id;
     assert.equal((await request('POST', `/rentals/${issued}/status`, { token: client, body: { to: 'cancelled' } })).status, 400);
@@ -175,7 +176,7 @@ describe('Жизненный цикл аренды (диаграмма сост�
 
   test('ТК-18 ФТ-12: выдача только пн–сб 9:00–19:00 (границы времени, функция БД)', async () => {
     const manager = (await db.query(`SELECT id FROM users WHERE email = 'manager1@technoprokat.local'`)).rows[0].id;
-    const r = await createRental('client', ['ЛВ-001'], '2026-12-01', '2026-12-02');
+    const r = await createRental('client', ['ЛВ-001'], day(1), day(2));
     await request('POST', `/rentals/${r.data.id}/status`, { token: await login('manager'), body: { to: 'confirmed' } });
     const tryIssue = async (ts) => {
       const c = await db.connect();
@@ -199,31 +200,38 @@ describe('Жизненный цикл аренды (диаграмма сост�
 
   test('ТК-19 ФТ-13, ФТ-14, ФТ-17: приём фиксирует состояние техники; итог = сумма цен × сутки', async () => {
     const manager = await login('manager');
-    const issued = (await db.query(`SELECT id FROM rentals WHERE status_id = 3 ORDER BY id LIMIT 1`)).rows[0].id;
+    const issued = await issuedRental(['ЭИ-005', 'ЛВ-001'], day(0), day(2));
     const items = (await db.query('SELECT equipment_id, price_per_day FROM rental_items WHERE rental_id = $1 ORDER BY equipment_id', [issued])).rows;
-    const conditions = { [items[0].equipment_id]: 'broken' };
-    const ret = await request('POST', `/rentals/${issued}/status`, { token: manager, body: { to: 'returned', conditions } });
-    assert.equal(ret.status, 200);
+    const returns = items.map((i, k) => ({ equipment_id: i.equipment_id, condition: k === 0 ? 'broken' : 'ok' }));
+    const ret = await request('POST', `/rentals/${issued}/status`, { token: manager, body: { to: 'returned', returns } });
+    assert.equal(ret.status, 200, JSON.stringify(ret.data));
     assert.equal((await db.query('SELECT condition FROM equipment WHERE id = $1', [items[0].equipment_id])).rows[0].condition, 'broken');
     const closed = await request('POST', `/rentals/${issued}/status`, { token: manager, body: { to: 'closed' } });
-    const { rows } = await db.query('SELECT date_to - date_from + 1 AS d FROM rentals WHERE id = $1', [issued]);
-    assert.equal(closed.data.total, items.reduce((s, i) => s + i.price_per_day, 0) * rows[0].d);
+    const expected = items.reduce((s, i) => s + i.price_per_day, 0) * 3;
+    assert.equal(closed.data.total, expected);
+    assert.equal(closed.data.amount_due, expected, 'возврат в срок – без доплаты');
     const cols = await db.query(`SELECT column_name FROM information_schema.columns WHERE table_name = 'rentals'`);
-    assert.ok(!cols.rows.some((c) => c.column_name === 'total'), 'итог не хранится в таблице');
+    assert.ok(!cols.rows.some((c) => c.column_name === 'total'), 'итог не хранится в таблице аренд');
   });
 
-  test('ТК-20 НТ-06: при ошибке в той же транзакции смена состояния и запись истории откатываются', async () => {
-    const issued = (await db.query(`SELECT id FROM rentals WHERE status_id = 3 ORDER BY id LIMIT 1`)).rows[0].id;
+  test('ТК-20 НТ-06: при ошибке в той же транзакции смена состояния, история и данные возврата откатываются', async () => {
+    const issued = await issuedRental(['ЭИ-005', 'ЛВ-001']);
     const before = (await db.query('SELECT count(*)::int AS n FROM rental_events WHERE rental_id = $1', [issued])).rows[0].n;
-    const res = await request('POST', `/rentals/${issued}/status`, { token: await login('manager'), body: { to: 'returned', conditions: { 1: 'unknown' } } });
+    const first = await equipmentId('ЭИ-005');
+    const res = await request('POST', `/rentals/${issued}/status`, {
+      token: await login('manager'), body: { to: 'returned', returns: [{ equipment_id: first, condition: 'broken' }] },
+    });
     assert.equal(res.status, 400);
+    assert.match(res.data.error, /ЛВ-001/);
     assert.equal(await rentalStatus(issued), 'issued');
     assert.equal((await db.query('SELECT count(*)::int AS n FROM rental_events WHERE rental_id = $1', [issued])).rows[0].n, before);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM rental_item_returns WHERE rental_id = $1', [issued])).rows[0].n, 0);
+    assert.equal((await db.query('SELECT condition FROM equipment WHERE id = $1', [first])).rows[0].condition, 'ok');
   });
 
   test('ТК-21 НТ-07: два одновременных подтверждения пересекающихся аренд — успешно ровно одно', async () => {
-    const a = await createRental('client', ['СО-004'], '2026-12-10', '2026-12-12');
-    const b = await createRental('client2', ['СО-004'], '2026-12-11', '2026-12-13');
+    const a = await createRental('client', ['СО-004'], day(10), day(12));
+    const b = await createRental('client2', ['СО-004'], day(11), day(13));
     const [m1, m2] = [await login('manager'), await login('manager2')];
     const results = await Promise.all([
       request('POST', `/rentals/${a.data.id}/status`, { token: m1, body: { to: 'confirmed' } }),
@@ -250,7 +258,7 @@ describe('История, поиск, отчёты', () => {
     const issued = await request('GET', '/rentals?status=issued', { token: manager });
     assert.ok(issued.data.length > 0 && issued.data.every((r) => r.status_code === 'issued'));
     const overdue = await request('GET', '/rentals?overdue=true', { token: manager });
-    const expected = (await db.query(`SELECT count(*)::int AS n FROM rentals WHERE status_id = 3 AND date_to < current_date`)).rows[0].n;
+    const expected = (await db.query(`SELECT count(*)::int AS n FROM rentals WHERE status_id = 3 AND date_to < local_today()`)).rows[0].n;
     assert.equal(overdue.data.length, expected);
     const mid = (await db.query(`SELECT id FROM users WHERE email = 'manager2@technoprokat.local'`)).rows[0].id;
     const byManager = await request('GET', `/rentals?manager_id=${mid}`, { token: manager });
@@ -275,9 +283,11 @@ describe('История, поиск, отчёты', () => {
     const manager = await login('manager');
     const rep = await request('GET', '/reports/monthly?year=2026', { token: manager });
     assert.equal(rep.data.length, 12);
-    const sql = await db.query(`SELECT coalesce(sum(total), 0) AS s FROM v_rental_totals WHERE status_code = 'closed' AND extract(year FROM date_from) = 2026`);
+    const sql = await db.query(`SELECT coalesce(sum(total + overdue_fee), 0) AS s FROM v_rental_totals
+                                 WHERE status_code = 'closed' AND extract(year FROM closed_at AT TIME ZONE 'Europe/Kaliningrad') = 2026`);
+    assert.ok(sql.rows[0].s > 0);
     assert.equal(rep.data.reduce((s, m) => s + m.revenue, 0), sql.rows[0].s);
-    const csv = await fetch('http://localhost:3100/api/reports/monthly.csv?year=2026', { headers: { Authorization: `Bearer ${manager}` } });
+    const csv = await fetch(`${API}/api/reports/monthly.csv?year=2026`, { headers: { Authorization: `Bearer ${manager}` } });
     const buf = Buffer.from(await csv.arrayBuffer());
     assert.deepEqual([...buf.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
     assert.equal(buf.toString('utf8').trim().split('\r\n').length, 13);
@@ -328,8 +338,279 @@ describe('Каталог и справочники', () => {
       await assert.rejects(app.query('DELETE FROM rentals WHERE id = 1'), /permission denied/);
       await assert.rejects(app.query('DROP TABLE rental_events'), /must be owner|permission denied/);
       await assert.rejects(app.query('UPDATE rental_events SET text = $1', ['x']), /permission denied/);
+      await assert.rejects(app.query('UPDATE rentals SET status_id = 5 WHERE id = 1'), /permission denied/);
+      await assert.rejects(app.query('UPDATE rental_settlements SET amount_due = 0'), /permission denied/);
+      await assert.rejects(app.query(`INSERT INTO rental_settlements (rental_id) VALUES (1)`), /permission denied/);
     } finally {
       await app.end();
     }
+  });
+});
+
+const at = (date, time = '12:00') => `${date} ${time} Europe/Kaliningrad`;
+const ok = async (...inv) => Promise.all(inv.map(async (i) => ({ equipment_id: await equipmentId(i), condition: 'ok' })));
+
+describe('ЗНИ-01: возврат, доплата за просрочку, удержания', () => {
+  test('ТК-30 ФТ-26 (К1): 2 единицы по 650 и 600 ₽ на 3 сут., возврат через 2 сут. после срока: доплата 2500, итог 6250', async () => {
+    const id = await issuedRental(['ЭИ-001', 'УТ-002'], day(1), day(3));
+    await changeStatusAt(id, 'returned', 'manager', at(day(5)), await ok('ЭИ-001', 'УТ-002'));
+    const r = await request('GET', `/rentals/${id}`, { token: await login('manager') });
+    assert.equal(r.data.total, 3750);
+    assert.equal(r.data.overdue_days, 2);
+    assert.equal(r.data.overdue_fee, 2500);
+    assert.equal(r.data.amount_due, 6250);
+    assert.equal(r.data.deposit_refund, 10000);
+    const { rows } = await db.query(`SELECT returned_at AT TIME ZONE 'Europe/Kaliningrad' AS t, issued_at FROM rentals WHERE id = $1`, [id]);
+    assert.equal(rows[0].t.toISOString().slice(0, 10), day(5));
+    assert.ok(rows[0].issued_at, 'время выдачи сохранено');
+  });
+
+  test('ТК-31 ФТ-26 (К2): возврат в день окончания и раньше срока доплаты не даёт и сумму не уменьшает (граница)', async () => {
+    const onTime = await issuedRental(['ЭИ-001', 'УТ-002'], day(1), day(3));
+    await changeStatusAt(onTime, 'returned', 'manager', at(day(3), '23:59'), await ok('ЭИ-001', 'УТ-002'));
+    const early = await issuedRental(['ЛВ-001'], day(1), day(3));
+    await changeStatusAt(early, 'returned', 'manager', at(day(1)), await ok('ЛВ-001'));
+    const { rows } = await db.query('SELECT id, total, overdue_fee, amount_due FROM v_rental_totals WHERE id = ANY ($1) ORDER BY id', [[onTime, early]]);
+    assert.deepEqual(rows.map((r) => [r.total, r.overdue_fee, r.amount_due]), [[3750, 0, 3750], [360, 0, 360]]);
+  });
+
+  test('ТК-32 ФТ-27 (К3): удержание 3000 из залога 5000 → к возврату 2000; без причины и отрицательное отклоняются; сверх залога – к оплате', async () => {
+    const manager = await login('manager');
+    const eq = await equipmentId('ЭИ-001');
+    const id = await issuedRental(['ЭИ-001'], day(0), day(2));
+    const send = (item) => request('POST', `/rentals/${id}/status`, { token: manager, body: { to: 'returned', returns: [{ equipment_id: eq, ...item }] } });
+    assert.equal((await send({ condition: 'broken', deduction: 3000 })).status, 400, 'без причины');
+    assert.equal((await send({ condition: 'broken', deduction: -1, reason: 'damage' })).status, 400, 'отрицательное');
+    assert.equal((await send({ condition: 'broken', deduction: 10.555, reason: 'damage' })).status, 400, 'больше двух знаков');
+    assert.equal((await send({ deduction: 0 })).status, 400, 'состояние обязательно');
+    assert.equal(await rentalStatus(id), 'issued');
+    const res = await send({ condition: 'broken', deduction: 3000, reason: 'damage' });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.equal(res.data.deposit_total, 5000);
+    assert.equal(res.data.deductions_total, 3000);
+    assert.equal(res.data.deposit_refund, 2000);
+    assert.equal(res.data.amount_due, 650 * 3);
+    assert.equal(res.data.items[0].return_condition, 'broken');
+    assert.equal((await db.query('SELECT condition FROM equipment WHERE id = $1', [eq])).rows[0].condition, 'broken');
+
+    const over = await issuedRental(['УТ-002'], day(0), day(0));
+    const r2 = await request('POST', `/rentals/${over}/status`, {
+      token: manager, body: { to: 'returned', returns: [{ equipment_id: await equipmentId('УТ-002'), condition: 'broken', deduction: 6000, reason: 'damage' }] },
+    });
+    assert.equal(r2.data.deposit_refund, 0);
+    assert.equal(r2.data.amount_due, 600 + 1000, 'разница 1000 ₽ добавлена к оплате');
+  });
+
+  test('ТК-33 ФТ-28 (К4): после закрытия изменение цены и залога в каталоге не меняет расчёт; расчёт не изменяется в БД', async () => {
+    const id = await issuedRental(['СО-002'], day(0), day(1));
+    await changeStatusAt(id, 'returned', 'manager', at(day(3)), await ok('СО-002'));
+    await changeStatusAt(id, 'closed', 'manager', at(day(3), '13:00'));
+    const manager = await login('manager');
+    const before = (await request('GET', `/rentals/${id}`, { token: manager })).data;
+    assert.equal(before.amount_due, 900 * 2 + 900 * 2);
+    const admin = await login('admin');
+    const patch = await request('PATCH', `/equipment/${await equipmentId('СО-002')}`, { token: admin, body: { daily_price: 5000, deposit: 99000 } });
+    assert.equal(patch.status, 200);
+    const after = (await request('GET', `/rentals/${id}`, { token: manager })).data;
+    for (const f of ['total', 'overdue_fee', 'deposit_total', 'deposit_refund', 'amount_due']) assert.equal(after[f], before[f], f);
+    assert.equal(after.items[0].deposit, 10000);
+    await assert.rejects(db.query('UPDATE rental_settlements SET amount_due = 0 WHERE rental_id = $1', [id]), /не изменяется/);
+  });
+
+  test('ТК-34 ФТ-27, ЗИ-01 (К5): клиент видит расчёт своей аренды, но удержание и дату возврата указать не может (403)', async () => {
+    const id = await issuedRental(['ЭИ-001'], day(0), day(1));
+    const client = await login('client');
+    const own = await request('GET', `/rentals/${id}`, { token: client });
+    assert.equal(own.status, 200);
+    assert.equal(own.data.amount_due, 1300);
+    const eq = await equipmentId('ЭИ-001');
+    const returns = [{ equipment_id: eq, condition: 'ok', deduction: 100, reason: 'dirty' }];
+    assert.equal((await request('POST', `/rentals/${id}/status`, { token: client, body: { to: 'returned', returns } })).status, 403);
+    assert.equal((await request('POST', `/rentals/${id}/status`, { token: client, body: { to: 'returned', returned_at: day(0) } })).status, 403);
+    assert.equal((await request('POST', `/rentals/${id}/return-preview`, { token: client, body: { returns } })).status, 403);
+    const staffDate = await request('POST', `/rentals/${id}/status`, { token: await login('manager'), body: { to: 'returned', returns, returned_at: day(-5) } });
+    assert.equal(staffDate.status, 400, 'дату возврата не задаёт и менеджер');
+    assert.equal(await rentalStatus(id), 'issued');
+  });
+
+  test('ТК-35 ФТ-29 (К6): в списке у просроченной аренды показаны дни просрочки и доплата на сегодня', async () => {
+    const list = await request('GET', '/rentals?overdue=true', { token: await login('manager') });
+    assert.ok(list.data.length > 0);
+    const { rows } = await db.query(`SELECT r.id, local_today() - r.date_to AS d, sum(ri.price_per_day) AS daily
+                                       FROM rentals r JOIN rental_items ri ON ri.rental_id = r.id
+                                      WHERE r.status_id = 3 AND r.date_to < local_today() GROUP BY r.id`);
+    for (const row of rows) {
+      const item = list.data.find((r) => r.id === row.id);
+      assert.equal(item.overdue_days, row.d);
+      assert.equal(item.overdue_fee, row.d * row.daily);
+      assert.equal(item.amount_due, item.total + item.overdue_fee);
+    }
+    const notOverdue = await request('GET', '/rentals?overdue=false&status=issued', { token: await login('manager') });
+    assert.ok(notOverdue.data.every((r) => r.overdue_days === 0 && r.overdue_fee === 0));
+  });
+
+  test('ТК-36 ФТ-30 (К7): в отчёте и CSV есть доплаты и удержания; суммы совпадают с прямым запросом к БД', async () => {
+    const manager = await login('manager');
+    const rep = await request('GET', '/reports/monthly?year=2026', { token: manager });
+    const { rows } = await db.query(`SELECT coalesce(sum(overdue_fee), 0) AS fees, coalesce(sum(deductions_total), 0) AS ded
+                                       FROM v_rental_totals WHERE status_code = 'closed'
+                                        AND extract(year FROM closed_at AT TIME ZONE 'Europe/Kaliningrad') = 2026`);
+    assert.ok(rows[0].fees > 0 && rows[0].ded > 0, 'в тестовых данных есть доплаты и удержания');
+    assert.equal(rep.data.reduce((s, m) => s + m.overdue_fees, 0), rows[0].fees);
+    assert.equal(rep.data.reduce((s, m) => s + m.deductions, 0), rows[0].ded);
+    const csv = await (await fetch(`${API}/api/reports/monthly.csv?year=2026`, { headers: { Authorization: `Bearer ${manager}` } })).text();
+    const [header, ...lines] = csv.replace(/^\uFEFF/, '').trim().split('\r\n');
+    assert.equal(header, 'Месяц;Заявок;Закрыто;Выручка, руб.;Доплаты за просрочку, руб.;Удержания из залога, руб.');
+    const sum = (col) => lines.reduce((s, l) => s + Number(l.split(';')[col].replace(',', '.')), 0);
+    assert.equal(sum(4), rows[0].fees);
+    assert.equal(sum(5), rows[0].ded);
+  });
+
+  test('ТК-37 ФТ-20: аренда, закрытая в следующем месяце, учитывается в месяце закрытия', async () => {
+    const id = await issuedRental(['ЭИ-005'], day(1), day(2));
+    const from = new Date(`${day(1)}T12:00:00Z`);
+    const closeMonth = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + 1, 3));
+    const closeDay = closeMonth.toISOString().slice(0, 10);
+    await changeStatusAt(id, 'returned', 'manager', at(closeDay), await ok('ЭИ-005'));
+    await changeStatusAt(id, 'closed', 'manager', at(closeDay, '13:00'));
+    const { rows } = await db.query('SELECT amount_due FROM v_rental_totals WHERE id = $1', [id]);
+    const month = closeMonth.getUTCMonth() + 1;
+    const rep = await request('GET', `/reports/monthly?year=${closeMonth.getUTCFullYear()}`, { token: await login('manager') });
+    const m = rep.data.find((r) => r.month === month);
+    assert.equal(m.closed_count, 1);
+    assert.equal(m.revenue, rows[0].amount_due);
+  });
+
+  test('ТК-38 ФТ-19 (К8): история аренды содержит запись о возврате с датой, доплатой и удержаниями', async () => {
+    const id = await issuedRental(['ЭИ-001', 'УТ-002'], day(1), day(3));
+    const returns = await ok('ЭИ-001', 'УТ-002');
+    Object.assign(returns[0], { condition: 'broken', deduction: 3000, reason: 'damage' });
+    await changeStatusAt(id, 'returned', 'manager', at(day(5), '14:30'), returns);
+    const { data } = await request('GET', `/rentals/${id}`, { token: await login('client') });
+    const ev = data.events.find((e) => e.text.startsWith('Выдана → Возвращена'));
+    const [y, m, d] = day(5).split('-');
+    assert.ok(ev, 'запись о возврате');
+    assert.match(ev.text, new RegExp(`Возврат ${d}\\.${m}\\.${y} 14:30`));
+    assert.match(ev.text, /просрочка 2 сут\., доплата 2500,00 ₽/);
+    assert.match(ev.text, /удержания 3000,00 ₽ \(ЭИ-001 – повреждение, 3000,00 ₽\)/);
+  });
+
+  test('ТК-39 ФТ-13: данные возврата – чужая техника, повтор и пропуск единицы отклоняются; предпросмотр ничего не сохраняет', async () => {
+    const manager = await login('manager');
+    const id = await issuedRental(['ЭИ-001', 'УТ-002']);
+    const [a, b] = await ok('ЭИ-001', 'УТ-002');
+    const foreign = { equipment_id: await equipmentId('ЛВ-001'), condition: 'ok' };
+    for (const returns of [[a, foreign], [a, a], [a], []]) {
+      const r = await request('POST', `/rentals/${id}/status`, { token: manager, body: { to: 'returned', returns } });
+      assert.equal(r.status, 400, JSON.stringify(returns));
+    }
+    const preview = await request('POST', `/rentals/${id}/return-preview`, {
+      token: manager, body: { returns: [{ ...a, condition: 'broken', deduction: 1500, reason: 'incomplete' }, b] },
+    });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.data.deductions_total, 1500);
+    assert.equal(preview.data.deposit_refund, 10000 - 1500);
+    assert.equal(await rentalStatus(id), 'issued');
+    assert.equal((await db.query('SELECT condition FROM equipment WHERE inventory_no = $1', ['ЭИ-001'])).rows[0].condition, 'ok');
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM rental_settlements WHERE rental_id = $1', [id])).rows[0].n, 0);
+  });
+});
+
+describe('ЗНИ-01: устранение замечаний', () => {
+  test('ТК-40 ФТ-07, ФТ-11, ФТ-12 (К9, Д1): «Сломана» и «На обслуживании» нельзя включить в заявку, подтвердить и выдать', async () => {
+    const broken = await createRental('client', ['ЭИ-004'], day(1), day(2));
+    assert.equal(broken.status, 400);
+    assert.match(broken.data.error, /ЭИ-004.*сломана/);
+    const service = await createRental('client', ['ЭИ-001', 'СО-005'], day(1), day(2));
+    assert.equal(service.status, 400);
+    assert.match(service.data.error, /СО-005.*на обслуживании/);
+
+    const r = await createRental('client', ['ЛВ-001'], day(1), day(2));
+    await db.query(`UPDATE equipment SET condition = 'broken' WHERE inventory_no = 'ЛВ-001'`);
+    const confirm = await request('POST', `/rentals/${r.data.id}/status`, { token: await login('manager'), body: { to: 'confirmed' } });
+    assert.equal(confirm.status, 400);
+    assert.equal(await rentalStatus(r.data.id), 'new');
+
+    const r2 = await createRental('client', ['ЭИ-005'], day(1), day(2));
+    await changeStatusAt(r2.data.id, 'confirmed', 'manager', at(day(0)));
+    await db.query(`UPDATE equipment SET condition = 'service' WHERE inventory_no = 'ЭИ-005'`);
+    await assert.rejects(changeStatusAt(r2.data.id, 'issued', 'manager', '2026-11-30 10:00 Europe/Kaliningrad'), /на обслуживании/);
+  });
+
+  test('ТК-41 ФТ-07: заявка на технику, занятую подтверждённой арендой на те же даты, отклоняется при создании', async () => {
+    const a = await createRental('client', ['СО-001'], day(3), day(5));
+    await request('POST', `/rentals/${a.data.id}/status`, { token: await login('manager'), body: { to: 'confirmed' } });
+    const b = await createRental('client2', ['СО-001'], day(5), day(6));
+    assert.equal(b.status, 400);
+    assert.match(b.data.error, /занята.*СО-001/);
+    assert.equal((await createRental('client2', ['СО-001'], day(6), day(7))).status, 201, 'соседний период');
+  });
+
+  test('ТК-42 ЗИ-14, ФТ-31 (К11, Д5): смена своего пароля завершает прежние сеансы; сброс администратором – тоже', async () => {
+    const old = await login('client');
+    const second = (await request('POST', '/auth/login', { body: { email: 'client1@mail.local', password: SEED_PASSWORD } })).data.token;
+    const wrong = await request('POST', '/auth/password', { token: old, body: { current_password: 'not-my-password', new_password: 'NewPassword-1' } });
+    assert.equal(wrong.status, 400);
+    assert.equal((await request('POST', '/auth/password', { token: old, body: { current_password: SEED_PASSWORD, new_password: '123456789' } })).status, 400, '9 символов');
+    const changed = await request('POST', '/auth/password', { token: old, body: { current_password: SEED_PASSWORD, new_password: 'NewPassword-1' } });
+    assert.equal(changed.status, 200);
+    assert.equal((await request('GET', '/rentals', { token: old })).status, 401);
+    assert.equal((await request('GET', '/rentals', { token: second })).status, 401);
+    assert.equal((await request('GET', '/rentals', { token: changed.data.token })).status, 200);
+    assert.equal((await request('POST', '/auth/login', { body: { email: 'client1@mail.local', password: 'NewPassword-1' } })).status, 200);
+
+    const c2 = await login('client2');
+    const reset = await request('PATCH', `/admin/users/${await userId('client2')}`, { token: await login('admin'), body: { password: 'Temporary-123' } });
+    assert.equal(reset.status, 200);
+    assert.equal((await request('GET', '/rentals', { token: c2 })).status, 401);
+  });
+
+  test('ТК-43 ФТ-24: журнал событий выводится постранично с общим числом записей', async () => {
+    const admin = await login('admin');
+    const total = (await db.query('SELECT count(*)::int AS n FROM rental_events')).rows[0].n;
+    const p1 = await request('GET', '/admin/events?limit=10&page=1', { token: admin });
+    const p2 = await request('GET', '/admin/events?limit=10&page=2', { token: admin });
+    assert.equal(p1.data.total, total);
+    assert.equal(p1.data.pages, Math.ceil(total / 10));
+    assert.equal(p1.data.items.length, 10);
+    assert.ok(!p2.data.items.some((e) => p1.data.items.some((x) => x.id === e.id)), 'страницы не пересекаются');
+    assert.equal((await request('GET', '/admin/events?limit=1000', { token: admin })).data.items.length, Math.min(total, 200));
+  });
+
+  test('ТК-44 ФТ-20: «Популярная техника» не учитывает новые и отменённые заявки', async () => {
+    const { data } = await request('GET', '/reports/top', { token: await login('manager') });
+    const { rows } = await db.query(`SELECT e.inventory_no, count(*) FILTER (WHERE r.status_id IN (3, 4, 5))::int AS n
+                                       FROM equipment e JOIN rental_items ri ON ri.equipment_id = e.id
+                                       JOIN rentals r ON r.id = ri.rental_id GROUP BY e.inventory_no`);
+    for (const row of rows) {
+      const t = data.find((x) => x.inventory_no === row.inventory_no);
+      if (t) assert.equal(t.rentals_count, row.n, row.inventory_no);
+    }
+    assert.equal(data.find((x) => x.inventory_no === 'УТ-003')?.rentals_count ?? 0, 0, 'только отменённая аренда');
+  });
+
+  test('ТК-45 СП-13 (К10, Д2): загрузка тестовых данных без подтверждения отказывает и базу не меняет', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const { fileURLToPath } = await import('node:url');
+    const before = (await db.query('SELECT count(*)::int AS n FROM rentals')).rows[0].n;
+    await createRental('client', ['ЭИ-001'], day(1), day(1));
+    const run = spawnSync(process.execPath, ['src/seed.js'], {
+      env: { ...process.env, SEED_PASSWORD: 'Seed-password-1', SEED_ADMIN_PASSWORD: 'Admin-password-1' },
+      input: '', encoding: 'utf8', cwd: fileURLToPath(new URL('..', import.meta.url)),
+    });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /--confirm=technoprokat_test/);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM rentals')).rows[0].n, before + 1);
+  });
+
+  test('ТК-46 ЗИ-15: запросы из браузера с чужого источника не разрешаются (CORS)', async () => {
+    const res = await fetch(`${API}/api/health`, { headers: { Origin: 'https://evil.example' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('access-control-allow-origin'), null);
+  });
+
+  test('ТК-47 СП-09: версия 2.0.0 и схема 007 в ответе /api/health', async () => {
+    const { data } = await request('GET', '/health');
+    assert.deepEqual(data, { status: 'ok', version: '2.0.0', schema: '007' });
   });
 });
