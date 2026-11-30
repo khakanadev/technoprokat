@@ -6,11 +6,11 @@ cd "$(dirname "$0")/.."
 BACKUP_DIR=${BACKUP_DIR:-./backups}
 KEEP_DAYS=${BACKUP_KEEP_DAYS:-28}
 STAMP=$(date +%Y%m%d_%H%M%S)
-FILE="$BACKUP_DIR/technoprokat_$STAMP.dump"
+FILE="$BACKUP_DIR/${DB_NAME:-technoprokat}_$STAMP.dump"
 mkdir -p "$BACKUP_DIR"
 
 started=$(date +%s)
-docker compose exec -T db pg_dump -U technoprokat_owner -d technoprokat -Fc --no-owner > "$FILE.part"
+docker compose exec -T db pg_dump -U technoprokat_owner -d "${DB_NAME:-technoprokat}" -Fc --no-owner > "$FILE.part"
 mv "$FILE.part" "$FILE"
 
 if [ -n "${BACKUP_KEY_FILE:-}" ]; then

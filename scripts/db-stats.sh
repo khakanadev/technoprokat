@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-docker compose exec -T db psql -U technoprokat_owner -d technoprokat -P pager=off -c "
+docker compose exec -T db psql -U technoprokat_owner -d "${DB_NAME:-technoprokat}" -P pager=off -c "
 SELECT 'users' AS таблица, count(*) AS записей FROM users
 UNION ALL SELECT 'equipment', count(*) FROM equipment
 UNION ALL SELECT 'rentals', count(*) FROM rentals
