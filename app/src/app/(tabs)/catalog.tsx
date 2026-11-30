@@ -10,7 +10,7 @@ import { EquipmentEditor } from '../../components/EquipmentEditor';
 import { Banner, Button, Chip, Empty, IconButton } from '../../components/ui';
 import { mediaUrl, type Category, type Equipment } from '../../lib/api';
 import { useCart } from '../../lib/cart';
-import { plural, rub } from '../../lib/format';
+import { CONDITION_TITLE, plural, rub } from '../../lib/format';
 import { useSession } from '../../lib/session';
 import { colors, radius, space, type } from '../../lib/theme';
 import { useApi } from '../../lib/useApi';
@@ -66,16 +66,17 @@ export default function Catalog() {
         ListEmptyComponent={list.loading ? undefined : <Empty icon={PackageSearch} title="Ничего не найдено" text="Измените запрос или выберите другую категорию" />}
         renderItem={({ item }) => {
           const selected = cart.has(item.id);
+          const available = item.is_active && item.condition === 'ok';
           return (
             <Pressable
               onPress={() => router.push(`/equipment/${item.id}`)}
-              style={({ pressed }) => [styles.card, { width: cardWidth, opacity: pressed ? 0.85 : item.is_active ? 1 : 0.5 }]}
+              style={({ pressed }) => [styles.card, { width: cardWidth, opacity: pressed ? 0.85 : available ? 1 : 0.5 }]}
               accessibilityLabel={`${item.name}, ${rub(item.daily_price)} в сутки`}
             >
               <View style={{ height: cardWidth * 1.15 }}>
                 <Image source={{ uri: mediaUrl(item.photo) }} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} />
                 <LinearGradientFallback from={0.5} color={colors.surface} />
-                {isClient ? (
+                {isClient && (available || selected) ? (
                   <IconButton
                     icon={selected ? Check : Plus}
                     label={selected ? 'Убрать из заявки' : 'Добавить в заявку'}
@@ -91,7 +92,7 @@ export default function Catalog() {
               <View style={{ padding: space.md, gap: 2 }}>
                 <Text style={[type.body, { fontWeight: '600' }]} numberOfLines={2}>{item.name}</Text>
                 <Text style={type.small} numberOfLines={1}>
-                  {item.is_active ? item.category : 'В архиве'}{item.condition !== 'ok' && item.is_active ? ' · на обслуживании' : ''}
+                  {!item.is_active ? 'В архиве' : item.condition !== 'ok' ? CONDITION_TITLE[item.condition] : item.category}
                 </Text>
               </View>
             </Pressable>

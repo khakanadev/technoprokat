@@ -36,6 +36,7 @@ export default function EquipmentScreen() {
     );
   }
   const inCart = cart.has(e.id);
+  const available = e.is_active && e.condition === 'ok';
   const bookingItems = inCart ? cart.items : [e];
 
   return (
@@ -59,6 +60,9 @@ export default function EquipmentScreen() {
             <Text style={type.small}>за сутки</Text>
           </View>
           {!e.is_active ? <Banner text="Единица в архиве и недоступна для аренды" tone="accent" /> : null}
+          {e.is_active && e.condition !== 'ok' ? (
+            <Banner text={`Техника ${e.condition === 'broken' ? 'сломана' : 'на обслуживании'} и недоступна для аренды`} tone="accent" />
+          ) : null}
           <Card style={{ padding: space.lg, gap: space.xs }}>
             <Row label="Залог при выдаче" value={rub(e.deposit)} />
             <Divider />
@@ -80,7 +84,7 @@ export default function EquipmentScreen() {
         </View>
       </ScrollView>
 
-      {user?.role === 'client' && e.is_active ? (
+      {user?.role === 'client' && available ? (
         <View style={[styles.actions, { paddingBottom: insets.bottom + space.md }]}>
           <Button
             title={inCart ? 'В заявке' : 'В заявку'} icon={inCart ? Check : Plus} variant="secondary"

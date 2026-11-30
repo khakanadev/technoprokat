@@ -33,7 +33,7 @@
       "expo-sharing"
     ],
     "extra": {
-      "apiUrl": "http://localhost:3100",
+      "apiUrl": "https://localhost:3443",
       "accentColor": "#F5A524",
       "organization": "ООО «ТехноПрокат»"
     }

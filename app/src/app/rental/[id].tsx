@@ -8,9 +8,9 @@ import { BookingSheet } from '../../components/BookingSheet';
 import { ConfirmSheet } from '../../components/ConfirmSheet';
 import { LinearGradientFallback } from '../../components/Gradient';
 import { Sheet } from '../../components/Sheet';
-import { Banner, Button, Card, Chip, Divider, IconButton, Row, StatusBadge } from '../../components/ui';
-import { api, mediaUrl, type Equipment, type RentalFull, type StatusCode } from '../../lib/api';
-import { CONDITION_TITLE, ROLE_TITLE, dateTime, days, period, rub } from '../../lib/format';
+import { Banner, Button, Card, Chip, Divider, Field, IconButton, Row, StatusBadge } from '../../components/ui';
+import { api, mediaUrl, type Condition, type DeductionReason, type ItemReturn, type RentalFull, type Settlement, type StatusCode } from '../../lib/api';
+import { CONDITION_TITLE, REASON_TITLE, ROLE_TITLE, dateTime, days, period, rub } from '../../lib/format';
 import { isStaffRole, useSession } from '../../lib/session';
 import { colors, radius, space, type } from '../../lib/theme';
 import { useApi } from '../../lib/useApi';
@@ -46,7 +46,6 @@ export default function RentalScreen() {
   }
 
   const change = async (to: StatusCode, extra?: object) => setData(await api<RentalFull>(`/rentals/${r.id}/status`, { method: 'POST', body: { to, ...extra } }));
-  const deposit = r.items.reduce((s, i) => s + i.deposit, 0);
   const stepIndex = PATH.findIndex((p) => p.code === r.status_code);
   const cancellable = r.status_code === 'new' || r.status_code === 'confirmed';
 
@@ -56,8 +55,11 @@ export default function RentalScreen() {
   };
   const staffActions: Partial<Record<StatusCode, Action>> = {
     new: { to: 'confirmed', title: 'Подтвердить заявку?', confirm: 'Подтвердить', icon: ShieldCheck, text: 'Система проверит, что техника свободна на эти даты, и назначит вас ответственным.' },
-    confirmed: { to: 'issued', title: 'Выдать технику?', confirm: 'Выдать', icon: PackageOpen, text: `Проверьте документ клиента, комплектность и примите залог ${rub(deposit)}.` },
-    returned: { to: 'closed', title: 'Закрыть аренду?', confirm: `Закрыть · ${rub(r.total)}`, icon: Lock, text: `Итог к оплате: ${rub(r.total)} за ${days(r.days)}. Верните клиенту залог за вычетом удержаний.` },
+    confirmed: { to: 'issued', title: 'Выдать технику?', confirm: 'Выдать', icon: PackageOpen, text: `Проверьте документ клиента, комплектность и примите залог ${rub(r.deposit_total)}.` },
+    returned: {
+      to: 'closed', title: 'Закрыть аренду?', confirm: `Закрыть · ${rub(r.amount_due)}`, icon: Lock,
+      text: `Получите от клиента ${rub(r.amount_due)} и верните залог ${rub(r.deposit_refund)}. После закрытия расчёт не меняется.`,
+    },
   };
   const primary = staff ? staffActions[r.status_code] : undefined;
 
@@ -119,11 +121,15 @@ export default function RentalScreen() {
             {staff ? <><Row label="Клиент" value={r.client_name} /><Divider /></> : null}
             {staff && r.client_phone ? <><Row label="Телефон" value={r.client_phone} /><Divider /></> : null}
             <Row label="Ответственный" value={r.manager_name ?? 'ещё не назначен'} />
-            <Divider />
-            <Row label="Залог" value={rub(deposit)} />
-            <Divider />
-            <Row label={`Итого за ${days(r.days)}`} value={rub(r.total)} strong />
+            {r.issued_at ? <><Divider /><Row label="Выдана" value={dateTime(r.issued_at)} /></> : null}
+            {r.returned_at ? <><Divider /><Row label="Возвращена" value={dateTime(r.returned_at)} /></> : null}
           </Card>
+
+          <View style={{ gap: space.sm }}>
+            <Text style={type.caption}>Расчёт{r.status_code === 'issued' && r.overdue_days ? ' на сегодня' : ''}</Text>
+            <SettlementCard s={r} days={r.days} />
+            {r.status_code === 'closed' ? <Text style={type.small}>Расчёт закрыт {r.closed_at ? dateTime(r.closed_at) : ''} и не меняется при изменении цен и залогов в каталоге.</Text> : null}
+          </View>
 
           <View style={{ gap: space.sm }}>
             <Text style={type.caption}>Техника · {r.items.length}</Text>
@@ -132,7 +138,10 @@ export default function RentalScreen() {
                 <Image source={{ uri: mediaUrl(i.photo) }} style={styles.thumb} contentFit="cover" />
                 <View style={{ flex: 1, gap: 2 }}>
                   <Text style={type.body} numberOfLines={1}>{i.name}</Text>
-                  <Text style={type.small}>{i.inventory_no} · {CONDITION_TITLE[i.condition]}</Text>
+                  <Text style={type.small}>
+                    {i.inventory_no} · {i.return_condition ? `при возврате: ${CONDITION_TITLE[i.return_condition].toLowerCase()}` : CONDITION_TITLE[i.condition]}
+                  </Text>
+                  {i.deduction ? <Text style={[type.small, { color: colors.danger }]}>Удержание {rub(i.deduction)} · {REASON_TITLE[i.deduction_reason!].toLowerCase()}</Text> : null}
                 </View>
                 <Text style={[type.body, type.number]}>{rub(i.price_per_day)}<Text style={type.small}>/сут</Text></Text>
               </View>
@@ -175,7 +184,7 @@ export default function RentalScreen() {
           onClose={() => setAction(null)} onConfirm={() => change(action.to)}
         />
       ) : null}
-      <ReceiveSheet visible={receiving} rental={r} onClose={() => setReceiving(false)} onDone={async (conditions) => { await change('returned', { conditions }); setReceiving(false); }} />
+      {receiving ? <ReceiveSheet visible rental={r} onClose={() => setReceiving(false)} onDone={async (returns) => { await change('returned', { returns }); setReceiving(false); }} /> : null}
       {!staff ? (
         <BookingSheet
           visible={editing}
@@ -190,47 +199,121 @@ export default function RentalScreen() {
   );
 }
 
+function SettlementCard({ s, days: n }: { s: Settlement; days: number }) {
+  return (
+    <Card style={{ padding: space.lg, gap: space.xs }}>
+      <Row label={`По плану за ${days(n)}`} value={rub(s.total)} />
+      {s.overdue_days ? <><Divider /><Row label={`Доплата за просрочку, ${days(s.overdue_days)}`} value={rub(s.overdue_fee)} /></> : null}
+      {s.extra_charge ? <><Divider /><Row label="Удержания сверх залога" value={rub(s.extra_charge)} /></> : null}
+      <Divider />
+      <Row label="Итого к оплате" value={rub(s.amount_due)} strong />
+      <Divider />
+      <Row label="Залог" value={rub(s.deposit_total)} />
+      {s.deductions_total ? <><Divider /><Row label="Удержания из залога" value={`− ${rub(s.deductions_total)}`} /></> : null}
+      <Divider />
+      <Row label="Залог к возврату" value={rub(s.deposit_refund)} strong />
+    </Card>
+  );
+}
+
+type Draft = { condition?: Condition; deduction: string; reason?: DeductionReason };
+const MONEY_RE = /^\d{1,8}([.,]\d{1,2})?$/;
+
 function ReceiveSheet({ visible, rental, onClose, onDone }: {
-  visible: boolean; rental: RentalFull; onClose: () => void; onDone: (c: Record<number, Equipment['condition']>) => Promise<void>;
+  visible: boolean; rental: RentalFull; onClose: () => void; onDone: (returns: ItemReturn[]) => Promise<void>;
 }) {
   const [step, setStep] = useState(0);
-  const [conditions, setConditions] = useState<Record<number, Equipment['condition']>>({});
+  const [drafts, setDrafts] = useState<Record<number, Draft>>({});
+  const [preview, setPreview] = useState<Settlement | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const value = (id: number) => conditions[id] ?? 'ok';
-  const damaged = rental.items.filter((i) => value(i.equipment_id) !== 'ok');
 
+  const draft = (id: number): Draft => drafts[id] ?? { deduction: '' };
+  const set = (id: number, patch: Partial<Draft>) => setDrafts((d) => ({ ...d, [id]: { ...draft(id), ...patch } }));
+  const allChosen = rental.items.every((i) => draft(i.equipment_id).condition);
+  const fieldError = (id: number) => {
+    const d = draft(id);
+    if (d.deduction && !MONEY_RE.test(d.deduction.trim())) return 'Сумма в рублях, до двух знаков после запятой';
+    if (d.deduction && Number(d.deduction.replace(',', '.')) > 0 && !d.reason) return 'Укажите причину удержания';
+    return null;
+  };
+  const deductionsValid = rental.items.every((i) => !fieldError(i.equipment_id));
+  const returns = (): ItemReturn[] => rental.items.map((i) => {
+    const d = draft(i.equipment_id);
+    const amount = d.deduction ? Number(d.deduction.replace(',', '.')) : 0;
+    return { equipment_id: i.equipment_id, condition: d.condition!, ...(amount > 0 ? { deduction: amount, reason: d.reason } : {}) };
+  });
+
+  async function loadPreview() {
+    setBusy(true); setError(null);
+    try {
+      setPreview(await api<Settlement>(`/rentals/${rental.id}/return-preview`, { method: 'POST', body: { returns: returns() } }));
+      setStep(2);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+
+  const titles = ['Состояние техники', 'Удержания из залога', 'Расчёт при возврате'];
   return (
     <Sheet
-      visible={visible} onClose={() => { setStep(0); onClose(); }} step={step} steps={2}
-      title={step === 0 ? 'Состояние техники' : 'Подтвердите приём'} subtitle={`Аренда № ${rental.id}`}
-      onBack={step === 1 ? () => setStep(0) : undefined}
-      footer={step === 0
-        ? <Button title="Далее" onPress={() => setStep(1)} />
-        : <>{error ? <Banner text={error} /> : null}<Button title="Принять технику" icon={PackageCheck} loading={busy} onPress={async () => {
+      visible={visible} onClose={onClose} step={step} steps={3}
+      title={titles[step]} subtitle={`Аренда № ${rental.id}`}
+      onBack={step > 0 ? () => { setError(null); setStep(step - 1); } : undefined}
+      footer={<>
+        {error ? <Banner text={error} /> : null}
+        {step === 0 ? <Button title="Далее" disabled={!allChosen} onPress={() => setStep(1)} /> : null}
+        {step === 1 ? <Button title="Рассчитать" disabled={!deductionsValid} loading={busy} onPress={loadPreview} /> : null}
+        {step === 2 ? <Button title="Принять технику" icon={PackageCheck} loading={busy} onPress={async () => {
           setBusy(true); setError(null);
-          try { await onDone(Object.fromEntries(rental.items.map((i) => [i.equipment_id, value(i.equipment_id)]))); setStep(0); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
-        }} /></>}
+          try { await onDone(returns()); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+        }} /> : null}
+      </>}
     >
-      {step === 0 ? rental.items.map((i) => (
-        <View key={i.equipment_id} style={{ gap: space.sm }}>
-          <View style={styles.item}>
-            <Image source={{ uri: mediaUrl(i.photo) }} style={styles.thumb} contentFit="cover" />
-            <Text style={[type.body, { flex: 1 }]}>{i.name}</Text>
-          </View>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
-            {(Object.keys(CONDITION_TITLE) as Equipment['condition'][]).map((c) => (
-              <Chip key={c} label={CONDITION_TITLE[c]} active={value(i.equipment_id) === c} onPress={() => setConditions({ ...conditions, [i.equipment_id]: c })} />
-            ))}
-          </View>
-        </View>
-      )) : (
+      {step === 0 ? (
+        <>
+          <Text style={type.small}>Укажите состояние каждой единицы – оно будет записано в каталог.</Text>
+          {rental.items.map((i) => (
+            <View key={i.equipment_id} style={{ gap: space.sm }}>
+              <View style={styles.item}>
+                <Image source={{ uri: mediaUrl(i.photo) }} style={styles.thumb} contentFit="cover" />
+                <Text style={[type.body, { flex: 1 }]}>{i.name}</Text>
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
+                {(Object.keys(CONDITION_TITLE) as Condition[]).map((c) => (
+                  <Chip key={c} label={CONDITION_TITLE[c]} active={draft(i.equipment_id).condition === c} onPress={() => set(i.equipment_id, { condition: c })} />
+                ))}
+              </View>
+            </View>
+          ))}
+        </>
+      ) : null}
+      {step === 1 ? (
+        <>
+          <Text style={type.small}>Если удержаний нет, оставьте поля пустыми. Удержание больше залога добавляется к оплате.</Text>
+          {rental.items.map((i) => {
+            const d = draft(i.equipment_id);
+            return (
+              <View key={i.equipment_id} style={{ gap: space.sm }}>
+                <Text style={type.body}>{i.name} · залог {rub(i.deposit)} · {CONDITION_TITLE[d.condition!].toLowerCase()}</Text>
+                <Field
+                  label="Удержание, ₽" value={d.deduction} keyboardType="decimal-pad" placeholder="0"
+                  onChangeText={(v) => set(i.equipment_id, { deduction: v })} error={fieldError(i.equipment_id)}
+                />
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
+                  {(Object.keys(REASON_TITLE) as DeductionReason[]).map((k) => (
+                    <Chip key={k} label={REASON_TITLE[k]} active={d.reason === k} onPress={() => set(i.equipment_id, { reason: d.reason === k ? undefined : k })} />
+                  ))}
+                </View>
+              </View>
+            );
+          })}
+        </>
+      ) : null}
+      {step === 2 && preview ? (
         <View style={{ gap: space.md }}>
-          <Row label="Позиций" value={String(rental.items.length)} />
-          <Row label="С замечаниями" value={damaged.length ? damaged.map((d) => d.name).join(', ') : 'нет'} />
-          <Text style={type.small}>Состояние единиц будет записано в каталог, аренда перейдёт в «Возвращена». Удержания из залога оформляются в пункте выдачи.</Text>
+          <SettlementCard s={preview} days={rental.days} />
+          <Text style={type.small}>Расчёт выполнен сервером на текущее время. После приёма он фиксируется и попадает в историю аренды.</Text>
         </View>
-      )}
+      ) : null}
     </Sheet>
   );
 }

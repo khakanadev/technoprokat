@@ -97,8 +97,13 @@ export default function Rentals() {
               </View>
               <Text style={[type.body, { fontWeight: '600' }]} numberOfLines={1}>{staff ? r.client_name : r.items}</Text>
               <Text style={type.small} numberOfLines={1}>{staff ? r.items : `${r.items_count} поз.`} · {period(r.date_from, r.date_to)}</Text>
+              {r.is_overdue ? (
+                <Text style={[type.small, { color: colors.danger }]} numberOfLines={1}>
+                  Просрочка {r.overdue_days} сут. · +{rub(r.overdue_fee)}
+                </Text>
+              ) : null}
             </View>
-            <Text style={[type.h3, type.number]}>{rub(r.total)}</Text>
+            <Text style={[type.h3, type.number]}>{rub(r.amount_due)}</Text>
           </Pressable>
         )}
       />

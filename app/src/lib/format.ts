@@ -2,8 +2,13 @@ const MONTHS_GEN = ['января', 'февраля', 'марта', 'апрел�
 export const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 const WEEKDAYS = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
 
-export const rub = (n: number) =>
-  `${Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} ₽`;
+const groups = (s: string) => s.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+
+// копейки показываются, только если они есть
+export const rub = (n: number) => {
+  const [int, frac] = Math.abs(n).toFixed(2).split('.');
+  return `${n < 0 ? '−' : ''}${groups(int)}${frac === '00' ? '' : `,${frac}`} ₽`;
+};
 
 export function parseDate(s: string) {
   const [y, m, d] = s.slice(0, 10).split('-').map(Number);
@@ -48,5 +53,6 @@ export function plural(n: number, one: string, few: string, many: string) {
 
 export const days = (n: number) => `${n} ${plural(n, 'сутки', 'суток', 'суток')}`;
 
-export const CONDITION_TITLE = { ok: 'Исправно', service: 'Требует обслуживания', broken: 'Неисправно' } as const;
+export const CONDITION_TITLE = { ok: 'Исправна', service: 'На обслуживании', broken: 'Сломана' } as const;
+export const REASON_TITLE = { damage: 'Повреждение', incomplete: 'Некомплект', dirty: 'Загрязнение' } as const;
 export const ROLE_TITLE = { admin: 'Администратор', manager: 'Менеджер', client: 'Клиент' } as const;
