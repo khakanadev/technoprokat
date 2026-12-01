@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import Constants from 'expo-constants';
-import { ChevronRight, FolderTree, History, LogOut, type LucideIcon } from 'lucide-react-native';
+import { ChevronRight, FolderTree, History, KeyRound, LogOut, type LucideIcon } from 'lucide-react-native';
 import { ScreenHeader } from '../../components/Screen';
-import { Button, Card, Divider } from '../../components/ui';
+import { Sheet } from '../../components/Sheet';
+import { Banner, Button, Card, Divider, Field } from '../../components/ui';
 import { API_URL } from '../../lib/api';
 import { ROLE_TITLE } from '../../lib/format';
 import { useSession } from '../../lib/session';
@@ -21,6 +23,8 @@ function Link({ icon: Icon, title, onPress }: { icon: LucideIcon; title: string;
 
 export default function Profile() {
   const { user, signOut } = useSession();
+  const [changing, setChanging] = useState(false);
+  const [done, setDone] = useState(false);
   if (!user) return null;
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -29,6 +33,10 @@ export default function Profile() {
         <Card style={{ padding: space.lg, gap: 4 }}>
           <Text style={type.h2}>{user.full_name}</Text>
           <Text style={type.small}>{user.email}</Text>
+        </Card>
+        {done ? <Banner text="Пароль изменён. На других устройствах потребуется войти заново" tone="accent" /> : null}
+        <Card>
+          <Link icon={KeyRound} title="Сменить пароль" onPress={() => { setDone(false); setChanging(true); }} />
         </Card>
         {user.role === 'admin' ? (
           <Card>
@@ -42,7 +50,47 @@ export default function Profile() {
           ТехноПрокат {Constants.expoConfig?.version} · {API_URL}
         </Text>
       </ScrollView>
+      <PasswordSheet visible={changing} onClose={() => setChanging(false)} onDone={() => { setChanging(false); setDone(true); }} />
     </View>
+  );
+}
+
+function PasswordSheet({ visible, onClose, onDone }: { visible: boolean; onClose: () => void; onDone: () => void }) {
+  const { changePassword } = useSession();
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [repeat, setRepeat] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const nextError = next && next.length < 10 ? 'Не менее 10 символов' : null;
+  const repeatError = repeat && repeat !== next ? 'Пароли не совпадают' : null;
+
+  async function submit() {
+    setBusy(true);
+    setError(null);
+    try {
+      await changePassword(current, next);
+      setCurrent(''); setNext(''); setRepeat('');
+      onDone();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Sheet
+      visible={visible} onClose={onClose} title="Смена пароля" subtitle="Остальные сеансы будут завершены"
+      footer={<>
+        {error ? <Banner text={error} /> : null}
+        <Button title="Сменить пароль" loading={busy} disabled={!current || !next || !!nextError || repeat !== next} onPress={submit} />
+      </>}
+    >
+      <Field label="Текущий пароль" value={current} onChangeText={setCurrent} secureTextEntry autoComplete="current-password" />
+      <Field label="Новый пароль" value={next} onChangeText={setNext} secureTextEntry autoComplete="new-password" error={nextError} hint="Не менее 10 символов" />
+      <Field label="Повторите новый пароль" value={repeat} onChangeText={setRepeat} secureTextEntry autoComplete="new-password" error={repeatError} />
+    </Sheet>
   );
 }
 

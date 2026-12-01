@@ -7,6 +7,7 @@ interface SessionValue {
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (data: { email: string; password: string; full_name: string; phone?: string }) => Promise<void>;
   signOut: () => Promise<void>;
+  changePassword: (current: string, next: string) => Promise<void>;
 }
 
 const SessionContext = createContext<SessionValue | null>(null);
@@ -48,6 +49,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     signIn: async (email, password) => accept(await api('/auth/login', { method: 'POST', body: { email, password } })),
     signUp: async (data) => accept(await api('/auth/register', { method: 'POST', body: data })),
     signOut,
+    changePassword: async (current, next) => accept(await api('/auth/password', { method: 'POST', body: { current_password: current, new_password: next } })),
   }), [user, loading, accept, signOut]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

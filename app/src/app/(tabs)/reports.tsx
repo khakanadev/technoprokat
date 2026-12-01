@@ -10,7 +10,7 @@ import { MONTHS_SHORT, rub } from '../../lib/format';
 import { accentAlpha, colors, radius, space, type } from '../../lib/theme';
 import { useApi } from '../../lib/useApi';
 
-interface Month { month: number; rentals_count: number; closed_count: number; revenue: number }
+interface Month { month: number; rentals_count: number; closed_count: number; revenue: number; overdue_fees: number; deductions: number }
 interface Top { id: number; name: string; category: string; rentals_count: number }
 
 export default function Reports() {
@@ -25,6 +25,8 @@ export default function Reports() {
   const revenue = months.reduce((s, m) => s + m.revenue, 0);
   const count = months.reduce((s, m) => s + m.rentals_count, 0);
   const closed = months.reduce((s, m) => s + m.closed_count, 0);
+  const fees = months.reduce((s, m) => s + m.overdue_fees, 0);
+  const deductions = months.reduce((s, m) => s + m.deductions, 0);
 
   async function exportCsv() {
     setExporting(true);
@@ -73,12 +75,17 @@ export default function Reports() {
         {report.error ? <Banner text={report.error} /> : null}
         <View style={{ flexDirection: 'row', gap: space.md }}>
           <Card style={styles.tile}><Text style={type.caption}>Выручка</Text><Text style={[type.h2, type.number]}>{rub(revenue)}</Text><Text style={type.small}>по {closed} закрытым</Text></Card>
-          <Card style={styles.tile}><Text style={type.caption}>Аренд</Text><Text style={[type.h2, type.number]}>{count}</Text><Text style={type.small}>за {year} год</Text></Card>
+          <Card style={styles.tile}><Text style={type.caption}>Заявок</Text><Text style={[type.h2, type.number]}>{count}</Text><Text style={type.small}>за {year} год</Text></Card>
         </View>
+        <View style={{ flexDirection: 'row', gap: space.md }}>
+          <Card style={styles.tile}><Text style={type.caption}>Доплаты</Text><Text style={[type.h3, type.number]}>{rub(fees)}</Text><Text style={type.small}>за просрочку, в выручке</Text></Card>
+          <Card style={styles.tile}><Text style={type.caption}>Удержания</Text><Text style={[type.h3, type.number]}>{rub(deductions)}</Text><Text style={type.small}>из залогов</Text></Card>
+        </View>
+        <Text style={type.small}>Заявки – по месяцу создания; закрытые аренды, выручка, доплаты и удержания – по месяцу закрытия.</Text>
 
         <Card style={{ padding: space.lg, gap: space.lg }}>
           <View style={styles.segment}>
-            {([['revenue', 'Выручка'], ['rentals_count', 'Число аренд']] as const).map(([k, label]) => (
+            {([['revenue', 'Выручка'], ['rentals_count', 'Число заявок']] as const).map(([k, label]) => (
               <Text key={k} onPress={() => setMetric(k)} style={[styles.segmentItem, metric === k && styles.segmentActive]} accessibilityRole="button">{label}</Text>
             ))}
           </View>
@@ -101,11 +108,11 @@ export default function Reports() {
         <Card>
           <View style={[styles.tr, styles.th]}>
             <Text style={[styles.td, type.caption, { flex: 1.3 }]}>Месяц</Text>
-            <Text style={[styles.td, type.caption]}>Аренд</Text>
+            <Text style={[styles.td, type.caption]}>Заявок</Text>
             <Text style={[styles.td, type.caption]}>Закрыто</Text>
             <Text style={[styles.td, type.caption, { flex: 1.6, textAlign: 'right' }]}>Выручка</Text>
           </View>
-          {months.filter((m) => m.rentals_count).map((m, i) => (
+          {months.filter((m) => m.rentals_count || m.closed_count).map((m, i) => (
             <View key={m.month}>
               {i ? <Divider /> : null}
               <View style={styles.tr}>
@@ -114,9 +121,12 @@ export default function Reports() {
                 <Text style={[styles.td, type.body, type.number]}>{m.closed_count}</Text>
                 <Text style={[styles.td, type.body, type.number, { flex: 1.6, textAlign: 'right' }]}>{rub(m.revenue)}</Text>
               </View>
+              {m.overdue_fees || m.deductions ? (
+                <Text style={[type.small, styles.sub]}>доплаты {rub(m.overdue_fees)} · удержания {rub(m.deductions)}</Text>
+              ) : null}
             </View>
           ))}
-          {!count && !report.loading ? <Text style={[type.small, { padding: space.lg }]}>За {year} год аренд нет</Text> : null}
+          {!count && !closed && !report.loading ? <Text style={[type.small, { padding: space.lg }]}>За {year} год аренд нет</Text> : null}
         </Card>
 
         {exportError ? <Banner text={exportError} /> : null}
@@ -159,4 +169,5 @@ const styles = StyleSheet.create({
   tr: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: space.lg, minHeight: 44 },
   th: { backgroundColor: colors.surfaceRaised },
   td: { flex: 1 },
+  sub: { paddingHorizontal: space.lg, paddingBottom: space.sm, marginTop: -6, textAlign: 'right' },
 });
