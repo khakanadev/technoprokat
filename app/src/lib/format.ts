@@ -2,12 +2,13 @@ const MONTHS_GEN = ['января', 'февраля', 'марта', 'апрел�
 export const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 const WEEKDAYS = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
 
-const groups = (s: string) => s.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+// неразрывный пробел между разрядами: сумма не переносится на другую строку
+const groups = (s: string) => s.replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0');
 
 // копейки показываются, только если они есть
 export const rub = (n: number) => {
   const [int, frac] = Math.abs(n).toFixed(2).split('.');
-  return `${n < 0 ? '−' : ''}${groups(int)}${frac === '00' ? '' : `,${frac}`} ₽`;
+  return `${n < 0 ? '−' : ''}${groups(int)}${frac === '00' ? '' : `,${frac}`}\u00a0₽`;
 };
 
 export function parseDate(s: string) {
