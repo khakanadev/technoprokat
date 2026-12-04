@@ -9,3 +9,4 @@ app/ios/
 app/android/
 bench/results/*.raw.json
 certs/
+bench/results/*.log
