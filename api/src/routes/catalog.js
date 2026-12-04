@@ -49,7 +49,7 @@ catalogRouter.post('/equipment', allow('admin'), async (req, res) => {
   const b = req.body ?? {};
   const { rows } = await query(
     `INSERT INTO equipment (name, category_id, inventory_no, daily_price, deposit, condition, photo)
-     VALUES ($1, $2, $3, $4, coalesce($5, 0), coalesce($6, 'ok'), $7) RETURNING id`,
+     VALUES ($1, $2, $3, $4, coalesce($5::numeric, 0), coalesce($6, 'ok'), $7) RETURNING id`,
     [text(b.name), b.category_id, text(b.inventory_no), b.daily_price, b.deposit, b.condition, b.photo ?? null],
   );
   res.status(201).json(await getEquipment(rows[0].id));
