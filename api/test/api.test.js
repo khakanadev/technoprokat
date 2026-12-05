@@ -614,3 +614,77 @@ describe('ЗНИ-01: устранение замечаний', () => {
     assert.deepEqual(data, { status: 'ok', version: '2.0.0', schema: '007' });
   });
 });
+
+describe('Функциональное тестирование: дополнительные тест-кейсы', () => {
+  test('ТК-48 ФТ-05, ФТ-06: поиск по названию и номеру, фильтр категории, занятость на даты (граница периода)', async () => {
+    const client = await login('client');
+    const byName = await request('GET', `/equipment?q=${encodeURIComponent('перфоратор')}`, { token: client });
+    assert.deepEqual(byName.data.map((e) => e.inventory_no).sort(), ['ЭИ-001', 'ЭИ-002']);
+    const byInv = await request('GET', `/equipment?q=${encodeURIComponent('СО-00')}`, { token: client });
+    assert.equal(byInv.data.length, 5);
+    const cat = byInv.data[0].category_id;
+    const inCat = await request('GET', `/equipment?category_id=${cat}`, { token: client });
+    assert.ok(inCat.data.length > 0 && inCat.data.every((e) => e.category_id === cat));
+    const a = await createRental('client2', ['ЛВ-001'], day(3), day(5));
+    await request('POST', `/rentals/${a.data.id}/status`, { token: await login('manager'), body: { to: 'confirmed' } });
+    const busy = (from, to) => request('GET', `/equipment?from=${from}&to=${to}`, { token: client })
+      .then((r) => r.data.find((e) => e.inventory_no === 'ЛВ-001').is_busy);
+    assert.equal(await busy(day(5), day(6)), true, 'пересечение в последний день');
+    assert.equal(await busy(day(6), day(7)), false, 'соседний период свободен');
+    assert.equal(await busy(day(1), day(2)), false);
+    assert.equal((await request('GET', '/equipment', { token: client })).data[0].is_busy, null, 'без дат занятость не считается');
+  });
+
+  test('ТК-49 ФТ-15, ФТ-08 (негативный): клиент не может отменить и изменить чужую заявку', async () => {
+    const r = await createRental('client', ['ЭИ-005'], day(2), day(3));
+    const other = await login('client2');
+    assert.equal((await request('POST', `/rentals/${r.data.id}/status`, { token: other, body: { to: 'cancelled' } })).status, 403);
+    const body = { date_from: day(4), date_to: day(5), equipment_ids: [await equipmentId('ЭИ-005')] };
+    assert.equal((await request('PATCH', `/rentals/${r.data.id}`, { token: other, body })).status, 403);
+    assert.equal(await rentalStatus(r.data.id), 'new');
+  });
+
+  test('ТК-50 СП-02: правило перехода меняется записью в справочнике без изменения кода', async () => {
+    const r = await createRental('client', ['ЭИ-005'], day(2), day(3));
+    await request('POST', `/rentals/${r.data.id}/status`, { token: await login('manager'), body: { to: 'confirmed' } });
+    await db.query('DELETE FROM status_transitions WHERE from_status_id = 2 AND to_status_id = 6 AND role_id = 3');
+    const denied = await request('POST', `/rentals/${r.data.id}/status`, { token: await login('client'), body: { to: 'cancelled' } });
+    assert.equal(denied.status, 403);
+    await db.query('INSERT INTO status_transitions VALUES (2, 6, 3)');
+    assert.equal((await request('POST', `/rentals/${r.data.id}/status`, { token: await login('client'), body: { to: 'cancelled' } })).status, 200);
+  });
+
+  test('ТК-51 ЗИ-08, ЗИ-09: клиенту не возвращается почта клиента, список сотрудников содержит только ФИО', async () => {
+    const own = (await db.query(`SELECT r.id FROM rentals r JOIN users u ON u.id = r.client_id WHERE u.email = 'client1@mail.local' LIMIT 1`)).rows[0].id;
+    const asClient = await request('GET', `/rentals/${own}`, { token: await login('client') });
+    assert.equal(asClient.data.client_email, undefined);
+    const asManager = await request('GET', `/rentals/${own}`, { token: await login('manager') });
+    assert.equal(asManager.data.client_email, 'client1@mail.local');
+    assert.equal((await request('GET', '/staff', { token: await login('client') })).status, 403);
+    const staff = await request('GET', '/staff', { token: await login('manager') });
+    assert.ok(staff.data.every((s) => Object.keys(s).sort().join() === 'full_name,id'));
+    const cols = (await db.query(`SELECT column_name FROM information_schema.columns WHERE table_name = 'users'`)).rows.map((c) => c.column_name);
+    assert.deepEqual(cols.filter((c) => ['passport', 'address', 'birth_date'].includes(c)), [], 'лишние персональные данные не хранятся');
+  });
+
+  test('ТК-52 НТ-05, ПИ-07: классы и границы полей – залог 0, 1500,50 и −0,01, телефон 9/10/15/16 цифр, пустое название категории', async () => {
+    const admin = await login('admin');
+    const cat = (await db.query('SELECT id FROM categories LIMIT 1')).rows[0].id;
+    const eq = (inv, deposit) => request('POST', '/equipment', { token: admin, body: { name: 'Граница', category_id: cat, inventory_no: inv, daily_price: 1, deposit } });
+    assert.equal((await eq('ГР-1', 0)).status, 201);
+    const kop = await eq('ГР-3', 1500.5);
+    assert.equal(kop.status, 201, 'залог с копейками');
+    assert.equal(kop.data.deposit, 1500.5);
+    const neg = await eq('ГР-2', -0.01);
+    assert.equal(neg.status, 400);
+    assert.equal(neg.data.error, 'Залог не может быть отрицательным');
+    const reg = (phone, i) => request('POST', '/auth/register', { body: { email: `ph${i}@mail.local`, password: '1234567890', full_name: 'Телефон', phone } });
+    assert.equal((await reg('123456789', 1)).status, 400);
+    assert.equal((await reg('1234567890', 2)).status, 201);
+    assert.equal((await reg('+123456789012345', 3)).status, 201);
+    assert.equal((await reg('1234567890123456', 4)).status, 400);
+    const empty = await request('POST', '/categories', { token: admin, body: { name: '   ' } });
+    assert.equal(empty.status, 400);
+    assert.equal(empty.data.error, 'Укажите название категории');
+  });
+});
