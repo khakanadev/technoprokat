@@ -33,25 +33,35 @@ rentalsRouter.get('/', async (req, res) => {
   const limit = Math.min(Number(req.query.limit) || config.pageSize, 1000);
   const offset = (Math.max(Number(page), 1) - 1) * limit;
   const clientId = isStaff(req.user) ? null : req.user.id;
+  // сначала номера аренд страницы по индексам таблицы rentals, затем суммы представления только для них:
+  // иначе представление считает позиции и расчёт для всех аренд до сортировки
   const { rows } = await query(
-    `SELECT t.id, t.status_code, t.status_title, t.date_from, t.date_to, t.days, t.items_count, t.total,
+    `WITH page AS (
+       SELECT r.id, r.created_at
+         FROM rentals r
+         JOIN rental_statuses s ON s.id = r.status_id
+         JOIN users c ON c.id = r.client_id
+        WHERE ($1::uuid IS NULL OR r.client_id = $1)
+          AND ($2::text IS NULL OR s.code = ANY (string_to_array($2, ',')))
+          AND ($3::uuid IS NULL OR r.manager_id = $3)
+          AND ($4::date IS NULL OR r.date_from >= $4)
+          AND ($5::date IS NULL OR r.date_from <= $5)
+          AND ($6::boolean IS NULL OR (s.code = 'issued' AND r.date_to < local_today()) = $6)
+          AND ($7::text IS NULL OR c.full_name ILIKE '%' || $7 || '%' OR r.id::text = $7)
+        ORDER BY r.created_at DESC, r.id DESC
+        LIMIT $8 OFFSET $9
+     )
+     SELECT t.id, t.status_code, t.status_title, t.date_from, t.date_to, t.days, t.items_count, t.total,
             t.is_overdue, t.overdue_days, t.overdue_fee, t.amount_due, t.created_at, c.full_name AS client_name, m.full_name AS manager_name,
             (SELECT e.photo FROM rental_items ri JOIN equipment e ON e.id = ri.equipment_id
               WHERE ri.rental_id = t.id ORDER BY e.daily_price DESC LIMIT 1) AS photo,
             (SELECT string_agg(e.name, ', ' ORDER BY e.name) FROM rental_items ri
                JOIN equipment e ON e.id = ri.equipment_id WHERE ri.rental_id = t.id) AS items
-       FROM v_rental_totals t
+       FROM page
+       JOIN v_rental_totals t ON t.id = page.id
        JOIN users c ON c.id = t.client_id
        LEFT JOIN users m ON m.id = t.manager_id
-      WHERE ($1::uuid IS NULL OR t.client_id = $1)
-        AND ($2::text IS NULL OR t.status_code = ANY (string_to_array($2, ',')))
-        AND ($3::uuid IS NULL OR t.manager_id = $3)
-        AND ($4::date IS NULL OR t.date_from >= $4)
-        AND ($5::date IS NULL OR t.date_from <= $5)
-        AND ($6::boolean IS NULL OR t.is_overdue = $6)
-        AND ($7::text IS NULL OR c.full_name ILIKE '%' || $7 || '%' OR t.id::text = $7)
-      ORDER BY t.created_at DESC
-      LIMIT $8 OFFSET $9`,
+      ORDER BY page.created_at DESC, page.id DESC`,
     [clientId, status || null, managerId || null, from || null, to || null,
       overdue === undefined ? null : overdue === 'true', q || null, limit, offset],
   );
