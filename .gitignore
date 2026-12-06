@@ -7,6 +7,5 @@ app/.expo/
 app/dist/
 app/ios/
 app/android/
-bench/results/*.raw.json
+api/bench/results/*.raw.*
 certs/
-bench/results/*.log

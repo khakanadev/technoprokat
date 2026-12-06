@@ -609,9 +609,9 @@ describe('ЗНИ-01: устранение замечаний', () => {
     assert.equal(res.headers.get('access-control-allow-origin'), null);
   });
 
-  test('ТК-47 СП-09: версия 2.0.0 и схема 007 в ответе /api/health', async () => {
+  test('ТК-47 СП-09: версия 2.0.1 и схема 008 в ответе /api/health', async () => {
     const { data } = await request('GET', '/health');
-    assert.deepEqual(data, { status: 'ok', version: '2.0.0', schema: '007' });
+    assert.deepEqual(data, { status: 'ok', version: '2.0.1', schema: '008' });
   });
 });
 
