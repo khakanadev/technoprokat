@@ -11,7 +11,6 @@ export const authRouter = Router();
 
 const attempts = new MemoryStore();
 
-// ключ – адрес клиента; X-Forwarded-For учитывается только от доверенного прокси (trust proxy)
 const loginLimiter = rateLimit({
   ...config.loginRateLimit,
   store: attempts,
@@ -59,7 +58,6 @@ authRouter.post('/login', loginLimiter, async (req, res) => {
 
 authRouter.get('/me', authenticate, (req, res) => res.json(req.user));
 
-// смена своего пароля: прежние сеансы завершаются, текущему выдаётся новый токен
 authRouter.post('/password', loginLimiter, authenticate, async (req, res) => {
   const { current_password: current, new_password: next } = req.body ?? {};
   if (typeof current !== 'string' || !current) throw badRequest('Введите текущий пароль');

@@ -1,7 +1,5 @@
 #!/bin/sh
-# установка ИС «ТехноПрокат» на чистую машину: проверка окружения, файл .env с новыми секретами,
-# сертификат HTTPS, сборка и запуск контейнеров, учётная запись администратора
-# использование: ./scripts/install.sh [--demo]   (--demo – загрузить тестовые данные вместо создания администратора)
+# ./scripts/install.sh [--demo]   --demo: тестовые данные вместо создания администратора
 set -eu
 cd "$(dirname "$0")/.."
 started=$(date +%s)
@@ -27,7 +25,7 @@ else
       -e "s/CHANGE_ME_seed_password/Seed-$(secret 6)/" \
       -e "s/CHANGE_ME_seed_admin_password/Admin-$(secret 6)/" \
       .env.example > .env
-  # порты и имя проекта можно задать заранее, например для второй копии на том же сервере
+  # для второй копии на том же сервере порты и имя проекта можно задать заранее
   for var in COMPOSE_PROJECT_NAME DB_PORT API_PORT HTTPS_PORT EDGE_NET; do
     val=$(printenv "$var" || true)
     [ -n "$val" ] || continue

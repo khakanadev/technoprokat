@@ -1,8 +1,6 @@
 import pg from 'pg';
 import { seed } from '../src/seed.js';
 
-// база для замеров: тестовые данные + 300 единиц техники, 200 клиентов и count аренд за 26 месяцев;
-// распределение состояний близко к рабочему: в основном закрытые аренды
 export async function generate(ownerUrl, count, passwords) {
   const log = console.log;
   console.log = () => {};
@@ -49,7 +47,7 @@ export async function generate(ownerUrl, count, passwords) {
       FROM (SELECT *, CASE WHEN r < 0.85 THEN 5 WHEN r < 0.93 THEN 6 WHEN r < 0.95 THEN 4
                            WHEN r < 0.97 THEN 3 WHEN r < 0.985 THEN 2 ELSE 1 END AS st FROM gen) x`);
     await db.query(`SELECT setval(pg_get_serial_sequence('rentals', 'id'), (SELECT max(id) FROM rentals))`);
-    // 1–3 позиции на аренду, единицы выбираются по номеру аренды, чтобы не повторялись
+    // 1-3 позиции, единица зависит от id аренды, чтобы не было дублей
     await db.query(`
       INSERT INTO rental_items (rental_id, equipment_id, price_per_day, deposit)
       SELECT r.id, e.id, e.daily_price, e.deposit

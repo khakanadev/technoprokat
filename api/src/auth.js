@@ -13,7 +13,7 @@ export function checkPasswordPolicy(password) {
   }
 }
 
-// ver – версия токенов пользователя: смена или сброс пароля увеличивает её в БД
+// ver растёт при смене пароля, поэтому старые токены перестают проходить
 export const signToken = (user) =>
   jwt.sign({ sub: user.id, role: user.role, ver: user.token_version }, config.jwtSecret, { expiresIn: config.jwtTtl });
 
@@ -42,7 +42,6 @@ export async function authenticate(req, _res, next) {
   next();
 }
 
-// пользователь со служебными полями (хеш пароля, версия токенов) – для входа и смены пароля
 export async function findUserForLogin(where, value) {
   const { rows } = await query(
     `SELECT u.id, u.email, u.full_name, u.password_hash, u.is_active, u.token_version, r.code AS role

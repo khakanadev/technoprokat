@@ -5,7 +5,7 @@ import * as SecureStore from 'expo-secure-store';
 const extra = (Constants.expoConfig?.extra ?? {}) as { apiUrl?: string };
 export const API_URL = (extra.apiUrl ?? 'https://localhost:3443').replace(/\/$/, '');
 
-// без шифрования допускается только адрес этого же компьютера: пароль и токен не уходят в сеть открытым текстом
+// http только для localhost, иначе пароль уйдёт по сети открытым текстом
 const LOCAL_HOST = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 export const API_URL_ERROR = API_URL.startsWith('https://') || LOCAL_HOST.test(API_URL)
   ? null

@@ -33,8 +33,7 @@ const EQUIPMENT = [
   ['Стремянка алюминиевая 3 м', 3, 'ЛВ-003', 200, 2000, 'ladder.jpg'],
 ];
 
-// даты закрытых аренд фиксированы, текущих – смещения в днях от дня загрузки;
-// late – дней просрочки при возврате, returns – состояние и удержание по единице
+// from/to: строка - фиксированная дата, число - смещение в днях от сегодня
 const RENTALS = [
   { client: 3, manager: 1, items: ['ЭИ-001'], from: '2026-03-02', to: '2026-03-04', final: 'closed' },
   { client: 4, manager: 2, items: ['УТ-001', 'УТ-002'], from: '2026-03-14', to: '2026-03-15', final: 'closed' },
@@ -62,7 +61,7 @@ const DAY = 864e5;
 
 const localDate = (d) => d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Kaliningrad' });
 const dateOf = (v, now) => (typeof v === 'string' ? v : localDate(new Date(now.getTime() + v * DAY)));
-// момент по местному времени пункта (Калининград, UTC+2)
+// время пункта, UTC+2
 const at = (date, hour) => new Date(`${date}T${String(hour).padStart(2, '0')}:00:00+02:00`);
 const shift = (date, days) => localDate(new Date(at(date, 12).getTime() + days * DAY));
 
@@ -75,7 +74,6 @@ export function checkSeedPasswords({ password, adminPassword }) {
   if (password === adminPassword) throw new Error('Пароль администратора должен отличаться от пароля остальных учётных записей');
 }
 
-// полностью очищает базу по адресу url и загружает тестовые данные
 export async function seed(url, passwords) {
   checkSeedPasswords(passwords);
   const now = new Date();

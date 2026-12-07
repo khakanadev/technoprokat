@@ -8,8 +8,6 @@ import pg from 'pg';
 import { migrate } from '../src/migrate.js';
 import { generate } from './generate.js';
 
-// замеры эксплуатационных характеристик: API запускается отдельным процессом на базе technoprokat_bench,
-// время каждой операции измеряется на стороне клиента; результат – bench/results/<дата>.raw.json
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ownerBase = process.env.OWNER_DATABASE_URL;
 const appBase = process.env.DATABASE_URL;
@@ -123,7 +121,6 @@ async function rentalCount(owner) {
   return (await owner.query('SELECT count(*)::int AS n, max(id)::bigint AS m FROM rentals')).rows[0];
 }
 
-// запись 1500 аренд учётной записью приложения: одной транзакцией или по транзакции на строку в k потоков
 async function insertSeries(owner, clientId, { mode, threads = 1, n = N, warmup = 3 }) {
   const clients = await Promise.all(Array.from({ length: threads }, async () => {
     const c = new pg.Client({ connectionString: APP });

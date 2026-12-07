@@ -1,5 +1,4 @@
 #!/bin/sh
-# отдельная база для автотестов: тесты очищают её перед каждым тест-кейсом
 set -eu
 cd "$(dirname "$0")/.."
 docker compose exec -T db psql -U technoprokat_owner -d postgres -v ON_ERROR_STOP=1 -tAc \

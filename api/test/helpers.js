@@ -5,7 +5,7 @@ const ownerUrl = process.env.OWNER_DATABASE_URL;
 const appUrl = process.env.DATABASE_URL;
 if (!ownerUrl || !appUrl) throw new Error('Для тестов выполните: . ./scripts/test-env.sh (см. README.md, раздел «Тесты»)');
 
-// тесты очищают базу перед каждым тест-кейсом, поэтому работают только с базой *_test
+// seed чистит базу перед каждым тестом, поэтому только *_test
 const dbName = (url) => decodeURIComponent(new URL(url).pathname.slice(1));
 for (const url of [ownerUrl, appUrl]) {
   if (!dbName(url).endsWith('_test')) {
@@ -19,7 +19,6 @@ const { createApp } = await import('../src/app.js');
 const { pool } = await import('../src/db.js');
 const { resetLoginAttempts } = await import('../src/routes/auth.js');
 
-// пароли тестовых учётных записей случайные для каждого запуска
 export const SEED_PASSWORD = crypto.randomBytes(12).toString('base64url');
 export const ADMIN_PASSWORD = crypto.randomBytes(12).toString('base64url');
 
@@ -57,7 +56,7 @@ export async function reset() {
   resetLoginAttempts();
 }
 
-// дата через n дней от сегодняшней по часовому поясу пункта, ГГГГ-ММ-ДД
+// сегодня + n дней по Калининграду
 export const day = (n = 0) => new Date(Date.now() + n * 864e5).toLocaleDateString('sv-SE', { timeZone: 'Europe/Kaliningrad' });
 
 export async function request(method, path, { token, body, headers } = {}) {
@@ -108,13 +107,12 @@ export async function createRental(who, inventoryNos, from, to) {
   return request('POST', '/rentals', { token: await login(who), body: { date_from: from, date_to: to, equipment_ids: ids } });
 }
 
-// смена состояния функцией БД с заданным моментом – для проверки расчёта на конкретных датах
+// с явным моментом, чтобы проверять расчёт на нужных датах
 export async function changeStatusAt(rentalId, to, who, at, returns = null) {
   await db.query('SELECT change_rental_status($1, $2, $3, $4, $5)',
     [rentalId, to, await userId(who), at, returns && JSON.stringify(returns)]);
 }
 
-// заявка на 1–3-й день от сегодня, подтверждённая и выданная (выдача – в понедельник 10:00)
 export async function issuedRental(inventoryNos, from = day(1), to = day(3)) {
   const r = await createRental('client', inventoryNos, from, to);
   if (r.status !== 201) throw new Error(`Заявка: ${r.status} ${JSON.stringify(r.data)}`);

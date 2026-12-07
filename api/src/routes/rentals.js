@@ -33,8 +33,7 @@ rentalsRouter.get('/', async (req, res) => {
   const limit = Math.min(Number(req.query.limit) || config.pageSize, 1000);
   const offset = (Math.max(Number(page), 1) - 1) * limit;
   const clientId = isStaff(req.user) ? null : req.user.id;
-  // сначала номера аренд страницы по индексам таблицы rentals, затем суммы представления только для них:
-  // иначе представление считает позиции и расчёт для всех аренд до сортировки
+  // сначала id страницы, потом view только для них - иначе view считает суммы по всем арендам
   const { rows } = await query(
     `WITH page AS (
        SELECT r.id, r.created_at
@@ -102,7 +101,7 @@ function validateRentalInput({ date_from: from, date_to: to, equipment_ids: ids 
   return [...new Set(ids.map(Number))];
 }
 
-// неисправную, обслуживаемую, архивную и уже занятую на эти даты технику в заявку не берём
+// сломанную, на обслуживании, архивную и занятую технику в заявку не берём
 async function insertItems(db, rentalId, ids) {
   const { rows: found } = await db.query(
     `SELECT id, inventory_no, name, condition, is_active FROM equipment WHERE id = ANY ($1::bigint[])`,
@@ -161,7 +160,7 @@ rentalsRouter.patch('/:id', allow('client', 'manager', 'admin'), async (req, res
 const CONDITIONS = ['ok', 'service', 'broken'];
 const REASONS = ['damage', 'incomplete', 'dirty'];
 
-// форма данных возврата проверяется здесь, полнота и правила удержаний – функцией БД
+// здесь только формат, полноту и правила удержаний проверяет change_rental_status
 function parseReturns(returns) {
   if (!Array.isArray(returns) || !returns.length) throw badRequest('Укажите состояние каждой единицы техники');
   return returns.map((r) => {
@@ -175,7 +174,7 @@ function parseReturns(returns) {
   });
 }
 
-// удержания и дата возврата – только для сотрудников; дату возврата задаёт время сервера
+// данные возврата шлёт только сотрудник, дата возврата всегда серверная
 function returnArgs(user, rentalId, body) {
   const { to, returns, returned_at: returnedAt } = body ?? {};
   if (typeof to !== 'string') throw badRequest('Не указано новое состояние');
@@ -186,14 +185,13 @@ function returnArgs(user, rentalId, body) {
   return [rentalId, to, user.id, to === 'returned' ? JSON.stringify(parseReturns(returns)) : null];
 }
 
-// сам переход и расчёт выполняет функция в базе
 rentalsRouter.post('/:id/status', async (req, res) => {
   const args = returnArgs(req.user, req.params.id, req.body);
   await transaction((db) => db.query('SELECT change_rental_status($1, $2, $3, now(), $4)', args));
   res.json(await loadRentalFull(req.params.id, req.user));
 });
 
-// предварительный расчёт приёма: та же функция БД в транзакции, которая откатывается
+// считаем возврат той же функцией и откатываем транзакцию
 rentalsRouter.post('/:id/return-preview', allow('manager', 'admin'), async (req, res) => {
   const args = returnArgs(req.user, req.params.id, { ...req.body, to: 'returned' });
   const client = await pool.connect();

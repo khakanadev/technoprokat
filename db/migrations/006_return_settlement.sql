@@ -336,8 +336,8 @@ BEGIN
     VALUES (p_rental_id, p_actor_id, 'status', v_event, p_now);
 END $$;
 
--- до возврата суммы считаются по позициям (для выданной – с доплатой на сегодня),
--- после возврата берутся из зафиксированного расчёта
+-- до возврата суммы считаются по позициям (у выданной ещё доплата на сегодня),
+-- после возврата берутся из rental_settlements
 CREATE VIEW v_rental_totals AS
 SELECT r.id,
        r.client_id,
@@ -374,7 +374,7 @@ CROSS JOIN LATERAL (
     SELECT CASE WHEN s.code = 'issued' THEN overdue_days(r.date_to, local_today()) ELSE 0 END AS days
 ) o;
 
--- заявки считаются по месяцу создания, закрытые аренды и деньги – по месяцу закрытия
+-- заявки по месяцу создания, закрытые аренды и деньги по месяцу закрытия
 CREATE VIEW v_report_monthly AS
 WITH created AS (
     SELECT date_trunc('month', created_at AT TIME ZONE 'Europe/Kaliningrad')::date AS m, count(*) AS rentals_count

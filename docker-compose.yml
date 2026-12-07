@@ -1,6 +1,5 @@
 name: ${COMPOSE_PROJECT_NAME:-technoprokat}
 
-# журналы контейнеров: не более 3 файлов по 10 МБ на службу
 x-logging: &logging
   driver: json-file
   options: { max-size: 10m, max-file: "3" }
@@ -52,7 +51,7 @@ services:
       TRUST_PROXY: ${EDGE_NET:-172.28.5}.10
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       TZ: Europe/Kaliningrad
-    # без шифрования API доступен только с этого компьютера; из сети – через proxy по HTTPS
+    # снаружи только через proxy (https)
     ports:
       - "127.0.0.1:${API_PORT:-3100}:3100"
     networks: [default, edge]

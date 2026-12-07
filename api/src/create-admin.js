@@ -5,7 +5,6 @@ import bcrypt from 'bcryptjs';
 import { config } from './config.js';
 import { validateProfile } from './routes/auth.js';
 
-// учётная запись администратора при первичной настройке; данные – из переменных окружения или с клавиатуры
 export async function createAdmin(url, { email, fullName, password }) {
   validateProfile({ email, full_name: fullName });
   if (typeof password !== 'string' || password.length < config.passwordMinLength) {
@@ -37,7 +36,7 @@ async function ask() {
     const fullName = env.fullName ?? await rl.question('ФИО администратора: ');
     let password = env.password;
     if (!password) {
-      // вводимый пароль не выводится на экран
+      // чтобы пароль не печатался в терминале
       process.stdout.write('Пароль (не менее 10 символов): ');
       const write = rl._writeToOutput;
       rl._writeToOutput = () => {};

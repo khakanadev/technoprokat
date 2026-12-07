@@ -1,7 +1,5 @@
 #!/bin/sh
-# сертификаты для HTTPS-шлюза: свой удостоверяющий центр (ca.crt ставится на устройства)
-# и сертификат сервера для localhost и IP-адресов компьютера в сети
-# использование: ./scripts/gen-cert.sh [дополнительный IP ...]
+# ./scripts/gen-cert.sh [доп. IP ...]
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p certs
@@ -20,7 +18,7 @@ for ip in $lan "$@"; do san="$san,IP:$ip"; done
 
 openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj "/CN=technoprokat" 2>/dev/null
 printf "subjectAltName=%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n" "$san" > server.ext
-# не более 825 суток – иначе iOS не доверяет сертификату
+# iOS не доверяет сертификатам дольше 825 дней
 openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out server.crt \
   -days 825 -sha256 -extfile server.ext 2>/dev/null
 rm -f server.csr server.ext
